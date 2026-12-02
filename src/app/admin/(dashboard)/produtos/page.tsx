@@ -1,0 +1,442 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Plus,
+  Copy,
+  Trash2,
+  Edit3,
+  Upload,
+  Package,
+  CheckCircle2,
+  XCircle
+} from 'lucide-react';
+import { Product } from '@/lib/types';
+import { useToast } from '@/components/ui/ToastProvider';
+
+/**
+ * Compresses any uploaded local image into a compact WebP Data URI (~25-45KB)
+ * so images persist 100% inside Turso/LibSQL on Vercel Serverless without needing S3!
+ */
+async function compressImageFileToWebpDataUri(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler imagem'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Formato de imagem inválido'));
+      img.onload = () => {
+        const maxDim = 600;
+        let width = img.width;
+        let height = img.height;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas não suportado'));
+          return;
+        }
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/webp', 0.82));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
+export default function AdminProdutosPage() {
+  const { toast } = useToast();
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  // Modal / Form State
+  const [showForm, setShowForm] = useState(false);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [nameEs, setNameEs] = useState('');
+  const [internalNamePt, setInternalNamePt] = useState('');
+  const [sku, setSku] = useState('');
+  const [imageUrl, setImageUrl] = useState('');
+  const [variantsText, setVariantsText] = useState('');
+
+  const loadProducts = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/admin/products');
+      const data = await res.json();
+      if (res.ok) setProducts(data.products || []);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadProducts();
+  }, [loadProducts]);
+
+  const openCreateForm = () => {
+    setEditingId(null);
+    setNameEs('');
+    setInternalNamePt('');
+    setSku('');
+    setImageUrl('');
+    setVariantsText('');
+    setShowForm(true);
+  };
+
+  const openEditForm = (p: Product) => {
+    setEditingId(p.id);
+    setNameEs(p.nameEs);
+    setInternalNamePt(p.internalNamePt || '');
+    setSku(p.sku || '');
+    setImageUrl(p.imageUrl || '');
+    setVariantsText(p.variants.join(', '));
+    setShowForm(true);
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUri = await compressImageFileToWebpDataUri(file);
+      setImageUrl(dataUri);
+      toast('Imagem otimizada em WebP pronta para salvar!', 'success');
+    } catch {
+      toast('Não foi possível processar esta imagem.', 'error');
+    }
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const url = editingId ? `/api/admin/products/${editingId}` : '/api/admin/products';
+      const method = editingId ? 'PATCH' : 'POST';
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          nameEs,
+          internalNamePt,
+          sku,
+          imageUrl,
+          variantsText
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.error || 'Erro ao salvar produto.', 'error');
+      } else {
+        toast(editingId ? 'Produto atualizado!' : 'Produto cadastrado no catálogo!', 'success');
+        setShowForm(false);
+        loadProducts();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDuplicate = async (id: string) => {
+    const res = await fetch('/api/admin/products', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ duplicateFromId: id })
+    });
+    if (res.ok) {
+      toast('Produto duplicado!', 'success');
+      loadProducts();
+    }
+  };
+
+  const handleToggleActive = async (p: Product) => {
+    const res = await fetch(`/api/admin/products/${p.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ isActive: !p.isActive })
+    });
+    if (res.ok) {
+      toast(p.isActive ? 'Produto ocultado.' : 'Produto reativado!', 'info');
+      loadProducts();
+    }
+  };
+
+  const handleDelete = async (p: Product) => {
+    if (!confirm(`Remover "${p.nameEs}" do catálogo? (Os rastreios antigos não serão afetados)`))
+      return;
+    await fetch(`/api/admin/products/${p.id}`, { method: 'DELETE' });
+    toast('Produto removido.', 'info');
+    loadProducts();
+  };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+            Catálogo de Produtos (Criar Produto)
+          </h1>
+          <p className="text-sm text-slate-600 mt-0.5">
+            Cadastre seus produtos da Shopify para selecioná-los rapidamente ao criar um rastreio (produtos vindos via Webhook também entram aqui automaticamente).
+          </p>
+        </div>
+
+        <button
+          onClick={openCreateForm}
+          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm px-4 py-2.5 shadow-sm cursor-pointer"
+        >
+          <Plus className="w-4 h-4" />
+          Criar Novo Produto
+        </button>
+      </div>
+
+      {showForm && (
+        <form
+          onSubmit={handleSave}
+          className="bg-white rounded-2xl border border-blue-200 p-5 sm:p-6 shadow-md space-y-4"
+        >
+          <h2 className="font-bold text-base text-slate-900">
+            {editingId ? 'Editar Produto' : 'Cadastrar Novo Produto'}
+          </h2>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Nome do Produto em Espanhol (Como o cliente vê no rastreio) *
+              </label>
+              <input
+                type="text"
+                value={nameEs}
+                onChange={(e) => setNameEs(e.target.value)}
+                required
+                placeholder="Ex: Zapatillas Ortopédicas UltraComfort Pro™"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Apelido Interno (PT-BR - Opcional)
+              </label>
+              <input
+                type="text"
+                value={internalNamePt}
+                onChange={(e) => setInternalNamePt(e.target.value)}
+                placeholder="Ex: Tênis Ortopédico"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:outline-none focus:border-blue-500"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                SKU / Código de Referência
+              </label>
+              <input
+                type="text"
+                value={sku}
+                onChange={(e) => setSku(e.target.value)}
+                placeholder="Ex: SHOE-01"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono focus:outline-none focus:border-blue-500"
+              />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Variações Sugeridas (separadas por vírgula)
+              </label>
+              <input
+                type="text"
+                value={variantsText}
+                onChange={(e) => setVariantsText(e.target.value)}
+                placeholder="Ex: Negro - Talla 40, Gris - Talla 42, Kit 2 Unidades"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:outline-none focus:border-blue-500"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-12 gap-4 items-center">
+            <div className="sm:col-span-8">
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Foto do Produto (Cole a URL da imagem da Shopify ou envie do computador)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  value={imageUrl}
+                  onChange={(e) => setImageUrl(e.target.value)}
+                  placeholder="https://cdn.shopify.com/s/files/..."
+                  className="flex-1 rounded-xl border border-slate-200 px-3.5 py-2 text-sm focus:outline-none focus:border-blue-500"
+                />
+                <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 px-3.5 py-2 text-xs font-semibold text-slate-700 cursor-pointer shrink-0">
+                  <Upload className="w-4 h-4" />
+                  Subir Foto
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleFileUpload}
+                    className="hidden"
+                  />
+                </label>
+              </div>
+            </div>
+
+            <div className="sm:col-span-4 flex items-center gap-3">
+              {imageUrl ? (
+                <img
+                  src={imageUrl}
+                  alt="Preview"
+                  className="w-16 h-16 rounded-xl object-cover border border-slate-200 bg-white"
+                />
+              ) : (
+                <div className="w-16 h-16 rounded-xl bg-slate-100 flex items-center justify-center text-slate-400">
+                  <Package className="w-6 h-6" />
+                </div>
+              )}
+              <span className="text-xs text-slate-500">
+                Compatível 100% com Vercel (CDN Shopify ou WebP comprimido no banco).
+              </span>
+            </div>
+          </div>
+
+          <div className="flex justify-end gap-2.5 pt-2">
+            <button
+              type="button"
+              onClick={() => setShowForm(false)}
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-50 cursor-pointer"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-5 py-2.5 cursor-pointer disabled:opacity-50"
+            >
+              {saving ? 'Salvando...' : editingId ? 'Salvar Alterações' : 'Cadastrar Produto'}
+            </button>
+          </div>
+        </form>
+      )}
+
+      {/* Product Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+        {products.map((p) => (
+          <div
+            key={p.id}
+            className={`bg-white rounded-2xl border p-4 shadow-2xs flex flex-col justify-between gap-4 ${
+              p.isActive ? 'border-slate-200' : 'border-slate-200 opacity-60'
+            }`}
+          >
+            <div className="flex items-start gap-3.5">
+              {p.imageUrl ? (
+                <img
+                  src={p.imageUrl}
+                  alt={p.nameEs}
+                  className="w-20 h-20 rounded-xl object-cover border border-slate-200 bg-white shrink-0"
+                />
+              ) : (
+                <div className="w-20 h-20 rounded-xl bg-slate-100 flex items-center justify-center text-slate-400 shrink-0">
+                  <Package className="w-8 h-8" />
+                </div>
+              )}
+
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
+                      p.isActive
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {p.isActive ? 'Ativo' : 'Inativo'}
+                  </span>
+                  {p.sku && (
+                    <span className="text-[11px] font-mono text-slate-400">{p.sku}</span>
+                  )}
+                </div>
+                <h3 className="font-bold text-sm text-slate-900 mt-1 line-clamp-2">
+                  {p.nameEs}
+                </h3>
+                {p.internalNamePt && (
+                  <p className="text-xs text-slate-500 mt-0.5">{p.internalNamePt}</p>
+                )}
+              </div>
+            </div>
+
+            {p.variants.length > 0 && (
+              <div className="flex flex-wrap gap-1">
+                {p.variants.slice(0, 4).map((v) => (
+                  <span
+                    key={v}
+                    className="text-[11px] bg-slate-100 text-slate-700 px-2 py-0.5 rounded-md"
+                  >
+                    {v}
+                  </span>
+                ))}
+              </div>
+            )}
+
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
+              <button
+                onClick={() => handleToggleActive(p)}
+                className="inline-flex items-center gap-1 text-xs font-semibold text-slate-600 hover:text-slate-900 cursor-pointer"
+              >
+                {p.isActive ? (
+                  <>
+                    <XCircle className="w-3.5 h-3.5 text-slate-400" /> Inativar
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" /> Ativar
+                  </>
+                )}
+              </button>
+
+              <div className="flex items-center gap-1">
+                <button
+                  onClick={() => handleDuplicate(p.id)}
+                  title="Duplicar Produto"
+                  className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
+                >
+                  <Copy className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => openEditForm(p)}
+                  title="Editar Produto"
+                  className="p-1.5 rounded-lg text-blue-600 hover:bg-blue-50 cursor-pointer"
+                >
+                  <Edit3 className="w-4 h-4" />
+                </button>
+                <button
+                  onClick={() => handleDelete(p)}
+                  title="Excluir Produto"
+                  className="p-1.5 rounded-lg text-rose-600 hover:bg-rose-50 cursor-pointer"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          </div>
+        ))}
+
+        {!loading && products.length === 0 && (
+          <div className="col-span-full py-12 text-center text-slate-500 text-sm">
+            Nenhum produto cadastrado ainda. Clique em &ldquo;Criar Novo Produto&rdquo;.
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

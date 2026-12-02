@@ -1,0 +1,446 @@
+import crypto from 'node:crypto';
+import { Row } from '@libsql/client';
+import { getDb } from './index';
+import { COUNTRIES } from '@/lib/constants/countries';
+import {
+  AutoStepRule,
+  CountryCode,
+  EmailWorkspaceConfig,
+  PortalSettings,
+  Product,
+  RateMappingRule,
+  RefundRequestData,
+  ScheduledEvent,
+  Shipment,
+  ShipmentItem,
+  ShipmentStatus,
+  ShippingModel,
+  ShippingUnit,
+  ShopifyStore,
+  ShopifySyncStatus,
+  TrackingEvent
+} from '@/lib/types';
+
+function parseJsonSafe<T>(raw: unknown, fallback: T): T {
+  if (typeof raw !== 'string' || !raw.trim()) return fallback;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+export const DEFAULT_EMAIL_WORKSPACE_CONFIG: EmailWorkspaceConfig = {
+  enabled: false,
+  smtpHost: 'smtp.gmail.com',
+  smtpPort: 465,
+  workspaceEmail: '',
+  appPassword: '',
+  senderName: '',
+  bccEmail: '',
+  triggers: {
+    onShipmentCreated: true,
+    onTransitAndPartner: true,
+    onOutForDelivery: true,
+    onAbsentRetry: true,
+    onDelivered: true,
+    onRefundUpdate: true
+  }
+};
+
+export function mapPortalSettings(row: Row): PortalSettings {
+  const parsedEmail = parseJsonSafe<Partial<EmailWorkspaceConfig>>(row.email_config_json, {});
+  return {
+    id: Number(row.id),
+    brandName: String(row.brand_name),
+    brandSubtitleEs: String(row.brand_subtitle_es),
+    publicBaseUrl: String(row.public_base_url || ''),
+    primaryColor: String(row.primary_color || '#0f172a'),
+    logoUrl: row.logo_url ? String(row.logo_url) : null,
+    supportWhatsapp: row.support_whatsapp ? String(row.support_whatsapp) : null,
+    supportEmail: row.support_email ? String(row.support_email) : null,
+    messageTemplateEs: String(row.message_template_es),
+    emailConfig: {
+      ...DEFAULT_EMAIL_WORKSPACE_CONFIG,
+      ...parsedEmail,
+      triggers: {
+        ...DEFAULT_EMAIL_WORKSPACE_CONFIG.triggers,
+        ...(parsedEmail.triggers || {})
+      }
+    },
+    updatedAt: String(row.updated_at)
+  };
+}
+
+export function mapShippingModel(row: Row): ShippingModel {
+  return {
+    id: String(row.id),
+    namePt: String(row.name_pt),
+    nameEs: String(row.name_es),
+    badgeEs: row.badge_es ? String(row.badge_es) : null,
+    unit: String(row.unit) as ShippingUnit,
+    minValue: Number(row.min_value),
+    maxValue: Number(row.max_value),
+    isExpress: Number(row.is_express) === 1,
+    partnerHandoffDefault: Number(row.partner_handoff_default || 0) === 1,
+    absentRetryDefault: Number(row.absent_retry_default || 0) === 1,
+    autoRules: parseJsonSafe<AutoStepRule[]>(row.auto_rules_json, []),
+    isActive: Number(row.is_active) === 1,
+    sortOrder: Number(row.sort_order || 0)
+  };
+}
+
+export function mapProduct(row: Row): Product {
+  return {
+    id: String(row.id),
+    shopifyProductId: row.shopify_product_id ? String(row.shopify_product_id) : null,
+    nameEs: String(row.name_es),
+    internalNamePt: row.internal_name_pt ? String(row.internal_name_pt) : null,
+    sku: row.sku ? String(row.sku) : null,
+    imageUrl: row.image_url ? String(row.image_url) : null,
+    variants: parseJsonSafe<string[]>(row.variants_json, []),
+    isActive: Number(row.is_active) === 1,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at)
+  };
+}
+
+export function mapShopifyStore(row: Row): ShopifyStore {
+  return {
+    id: String(row.id),
+    storeLabel: String(row.store_label),
+    shopDomain: String(row.shop_domain),
+    defaultCountry: String(row.default_country) as CountryCode,
+    accessToken: String(row.access_token),
+    webhookSecret: String(row.webhook_secret),
+    apiVersion: String(row.api_version || '2025-01'),
+    defaultShippingModelId: row.default_shipping_model_id ? String(row.default_shipping_model_id) : null,
+    rateMappings: parseJsonSafe<RateMappingRule[]>(row.rate_mappings_json, []),
+    isActive: Number(row.is_active) === 1,
+    lastSyncAt: row.last_sync_at ? String(row.last_sync_at) : null,
+    createdAt: String(row.created_at)
+  };
+}
+
+export function mapShipmentRow(row: Row): Shipment {
+  return {
+    id: String(row.id),
+    trackingCode: String(row.tracking_code),
+    countryCode: String(row.country_code) as CountryCode,
+    shopifyStoreId: row.shopify_store_id ? String(row.shopify_store_id) : null,
+    shopifyStoreLabel: row.shopify_store_label ? String(row.shopify_store_label) : null,
+    shopifyOrderId: row.shopify_order_id ? String(row.shopify_order_id) : null,
+    shopifyOrderNumber: row.shopify_order_number ? String(row.shopify_order_number) : null,
+    shopifySyncStatus: String(row.shopify_sync_status || 'MANUAL') as ShopifySyncStatus,
+    shopifySyncError: row.shopify_sync_error ? String(row.shopify_sync_error) : null,
+    shopifyFulfillmentId: row.shopify_fulfillment_id ? String(row.shopify_fulfillment_id) : null,
+    customerName: String(row.customer_name),
+    customerEmail: String(row.customer_email),
+    customerPhone: row.customer_phone ? String(row.customer_phone) : null,
+    addressLine1: String(row.address_line1),
+    addressLine2: row.address_line2 ? String(row.address_line2) : null,
+    neighborhood: String(row.neighborhood),
+    city: String(row.city),
+    state: String(row.state),
+    postalCode: row.postal_code ? String(row.postal_code) : null,
+    shippingModelId: String(row.shipping_model_id),
+    currentStatus: String(row.current_status) as ShipmentStatus,
+    autoProgression: Number(row.auto_progression) === 1,
+    partnerHandoffEnabled: Number(row.partner_handoff_enabled || 0) === 1,
+    absentRetryEnabled: Number(row.absent_retry_enabled || 0) === 1,
+    nextAttemptAt: row.next_attempt_at ? String(row.next_attempt_at) : null,
+    attemptCount: Number(row.attempt_count || 0),
+    estimatedMin: String(row.estimated_min),
+    estimatedMax: String(row.estimated_max),
+    internalNotes: row.internal_notes ? String(row.internal_notes) : null,
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+    deliveredAt: row.delivered_at ? String(row.delivered_at) : null,
+    refundData: parseJsonSafe<RefundRequestData | null>(row.refund_data_json, null)
+  };
+}
+
+export function mapShipmentItem(row: Row): ShipmentItem {
+  return {
+    id: String(row.id),
+    shipmentId: String(row.shipment_id),
+    productId: row.product_id ? String(row.product_id) : null,
+    productNameEsSnapshot: String(row.product_name_es_snapshot),
+    productImageSnapshot: row.product_image_snapshot ? String(row.product_image_snapshot) : null,
+    variantLabel: row.variant_label ? String(row.variant_label) : null,
+    quantity: Number(row.quantity || 1)
+  };
+}
+
+export function mapTrackingEvent(row: Row): TrackingEvent {
+  return {
+    id: String(row.id),
+    shipmentId: String(row.shipment_id),
+    statusCode: String(row.status_code) as ShipmentStatus,
+    titleEs: String(row.title_es),
+    descriptionEs: String(row.description_es),
+    locationLabel: String(row.location_label),
+    source: (row.source ? String(row.source) : 'MANUAL') as 'AUTO' | 'MANUAL' | 'SYSTEM',
+    occurredAt: String(row.occurred_at),
+    createdAt: String(row.created_at)
+  };
+}
+
+export function mapScheduledEvent(row: Row): ScheduledEvent {
+  return {
+    id: String(row.id),
+    shipmentId: String(row.shipment_id),
+    statusCode: String(row.status_code) as ShipmentStatus,
+    titleEs: String(row.title_es),
+    descriptionEs: String(row.description_es),
+    locationLabel: String(row.location_label),
+    scheduledFor: String(row.scheduled_for),
+    state: String(row.state) as 'PENDING' | 'PUBLISHED' | 'CANCELLED'
+  };
+}
+
+export async function getPortalSettings(): Promise<PortalSettings> {
+  const db = await getDb();
+  const res = await db.execute('SELECT * FROM portal_settings WHERE id = 1');
+  return mapPortalSettings(res.rows[0]);
+}
+
+export async function listShippingModels(onlyActive = false): Promise<ShippingModel[]> {
+  const db = await getDb();
+  const sql = onlyActive
+    ? 'SELECT * FROM shipping_models WHERE is_active = 1 ORDER BY sort_order ASC, name_pt ASC'
+    : 'SELECT * FROM shipping_models ORDER BY sort_order ASC, name_pt ASC';
+  const res = await db.execute(sql);
+  return res.rows.map(mapShippingModel);
+}
+
+export async function getShippingModelById(id: string): Promise<ShippingModel | null> {
+  const db = await getDb();
+  const res = await db.execute({ sql: 'SELECT * FROM shipping_models WHERE id = ?', args: [id] });
+  if (res.rows.length === 0) return null;
+  return mapShippingModel(res.rows[0]);
+}
+
+export async function listProducts(onlyActive = false): Promise<Product[]> {
+  const db = await getDb();
+  const sql = onlyActive
+    ? 'SELECT * FROM products WHERE is_active = 1 ORDER BY created_at DESC'
+    : 'SELECT * FROM products ORDER BY created_at DESC';
+  const res = await db.execute(sql);
+  return res.rows.map(mapProduct);
+}
+
+export async function getProductById(id: string): Promise<Product | null> {
+  const db = await getDb();
+  const res = await db.execute({ sql: 'SELECT * FROM products WHERE id = ?', args: [id] });
+  if (res.rows.length === 0) return null;
+  return mapProduct(res.rows[0]);
+}
+
+export async function listShopifyStores(): Promise<ShopifyStore[]> {
+  const db = await getDb();
+  const res = await db.execute('SELECT * FROM shopify_stores ORDER BY created_at DESC');
+  return res.rows.map(mapShopifyStore);
+}
+
+export async function getShopifyStoreById(id: string): Promise<ShopifyStore | null> {
+  const db = await getDb();
+  const res = await db.execute({ sql: 'SELECT * FROM shopify_stores WHERE id = ?', args: [id] });
+  if (res.rows.length === 0) return null;
+  return mapShopifyStore(res.rows[0]);
+}
+
+export async function generateUniqueTrackingCode(countryCode: CountryCode): Promise<string> {
+  const db = await getDb();
+  const generator = COUNTRIES[countryCode]?.generateCode || COUNTRIES.MX.generateCode;
+  for (let i = 0; i < 15; i++) {
+    const candidate = generator().toUpperCase();
+    const check = await db.execute({
+      sql: 'SELECT id FROM shipments WHERE tracking_code = ?',
+      args: [candidate]
+    });
+    if (check.rows.length === 0) {
+      return candidate;
+    }
+  }
+  return `${countryCode}${Date.now().toString().slice(-8)}X`;
+}
+
+export async function hydrateShipment(shipment: Shipment): Promise<Shipment> {
+  const db = await getDb();
+  const [smRes, itemsRes, eventsRes, schedRes] = await Promise.all([
+    db.execute({ sql: 'SELECT * FROM shipping_models WHERE id = ?', args: [shipment.shippingModelId] }),
+    db.execute({ sql: 'SELECT * FROM shipment_items WHERE shipment_id = ?', args: [shipment.id] }),
+    db.execute({
+      sql: 'SELECT * FROM tracking_events WHERE shipment_id = ? ORDER BY occurred_at DESC, created_at DESC',
+      args: [shipment.id]
+    }),
+    db.execute({
+      sql: 'SELECT * FROM scheduled_events WHERE shipment_id = ? ORDER BY scheduled_for ASC',
+      args: [shipment.id]
+    })
+  ]);
+
+  return {
+    ...shipment,
+    shippingModel: smRes.rows[0] ? mapShippingModel(smRes.rows[0]) : undefined,
+    items: itemsRes.rows.map(mapShipmentItem),
+    events: eventsRes.rows.map(mapTrackingEvent),
+    scheduledEvents: schedRes.rows.map(mapScheduledEvent)
+  };
+}
+
+export async function getShipmentById(id: string): Promise<Shipment | null> {
+  const db = await getDb();
+  const res = await db.execute({
+    sql: `SELECT s.*, st.store_label AS shopify_store_label
+          FROM shipments s
+          LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
+          WHERE s.id = ?`,
+    args: [id]
+  });
+  if (res.rows.length === 0) return null;
+  return hydrateShipment(mapShipmentRow(res.rows[0]));
+}
+
+export async function getShipmentByTrackingCode(code: string): Promise<Shipment | null> {
+  const db = await getDb();
+  const cleanCode = code.trim().toUpperCase();
+  const res = await db.execute({
+    sql: `SELECT s.*, st.store_label AS shopify_store_label
+          FROM shipments s
+          LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
+          WHERE UPPER(s.tracking_code) = ?`,
+    args: [cleanCode]
+  });
+  if (res.rows.length === 0) return null;
+  return hydrateShipment(mapShipmentRow(res.rows[0]));
+}
+
+export interface ShipmentFilterOptions {
+  search?: string;
+  country?: string;
+  status?: string;
+  shippingModelId?: string;
+  shopifySyncStatus?: string;
+  shopifyStoreId?: string;
+}
+
+export async function listShipments(filters: ShipmentFilterOptions = {}): Promise<Shipment[]> {
+  const db = await getDb();
+  const clauses: string[] = [];
+  const args: (string | number)[] = [];
+
+  if (filters.country && filters.country !== 'ALL') {
+    clauses.push('s.country_code = ?');
+    args.push(filters.country);
+  }
+  if (filters.status && filters.status !== 'ALL') {
+    clauses.push('s.current_status = ?');
+    args.push(filters.status);
+  }
+  if (filters.shippingModelId && filters.shippingModelId !== 'ALL') {
+    clauses.push('s.shipping_model_id = ?');
+    args.push(filters.shippingModelId);
+  }
+  if (filters.shopifySyncStatus && filters.shopifySyncStatus !== 'ALL') {
+    clauses.push('s.shopify_sync_status = ?');
+    args.push(filters.shopifySyncStatus);
+  }
+  if (filters.shopifyStoreId && filters.shopifyStoreId !== 'ALL') {
+    clauses.push('s.shopify_store_id = ?');
+    args.push(filters.shopifyStoreId);
+  }
+  if (filters.search && filters.search.trim()) {
+    const term = `%${filters.search.trim().toLowerCase()}%`;
+    clauses.push(
+      '(LOWER(s.tracking_code) LIKE ? OR LOWER(s.customer_name) LIKE ? OR LOWER(s.customer_email) LIKE ? OR LOWER(COALESCE(s.shopify_order_number, \'\')) LIKE ? OR LOWER(s.city) LIKE ?)'
+    );
+    args.push(term, term, term, term, term);
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const res = await db.execute({
+    sql: `SELECT s.*, st.store_label AS shopify_store_label
+          FROM shipments s
+          LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
+          ${whereSql}
+          ORDER BY s.created_at DESC
+          LIMIT 250`,
+    args
+  });
+
+  const shipments = res.rows.map(mapShipmentRow);
+  if (shipments.length === 0) return [];
+
+  // Batch fetch shipping models and items for table display
+  const modelsMap = new Map((await listShippingModels(false)).map((m) => [m.id, m]));
+  const itemsRes = await db.execute('SELECT * FROM shipment_items');
+  const itemsByShipment = new Map<string, ShipmentItem[]>();
+  for (const r of itemsRes.rows) {
+    const item = mapShipmentItem(r);
+    const arr = itemsByShipment.get(item.shipmentId) || [];
+    arr.push(item);
+    itemsByShipment.set(item.shipmentId, arr);
+  }
+
+  return shipments.map((s) => ({
+    ...s,
+    shippingModel: modelsMap.get(s.shippingModelId),
+    items: itemsByShipment.get(s.id) || []
+  }));
+}
+
+export interface DashboardMetrics {
+  totalActive: number;
+  preparing: number;
+  inTransit: number;
+  outForDelivery: number;
+  delivered: number;
+  exceptions: number;
+  pendingShopifyApproval: number;
+}
+
+export async function getDashboardMetrics(): Promise<DashboardMetrics> {
+  const db = await getDb();
+  const res = await db.execute('SELECT current_status, shopify_sync_status FROM shipments');
+  let totalActive = 0;
+  let preparing = 0;
+  let inTransit = 0;
+  let outForDelivery = 0;
+  let delivered = 0;
+  let exceptions = 0;
+  let pendingShopifyApproval = 0;
+
+  for (const r of res.rows) {
+    const st = String(r.current_status) as ShipmentStatus;
+    const syncSt = String(r.shopify_sync_status);
+
+    if (syncSt === 'PENDING_APPROVAL') pendingShopifyApproval++;
+
+    if (st === 'DELIVERED') {
+      delivered++;
+    } else {
+      totalActive++;
+    }
+
+    if (st === 'PREPARING') preparing++;
+    else if (st === 'DISPATCHED' || st === 'IN_TRANSIT' || st === 'AT_DESTINATION_HUB') inTransit++;
+    else if (st === 'OUT_FOR_DELIVERY') outForDelivery++;
+    else if (st === 'DELIVERY_ATTEMPT_FAILED' || st === 'ADDRESS_ISSUE' || st === 'DELAYED') exceptions++;
+  }
+
+  return {
+    totalActive,
+    preparing,
+    inTransit,
+    outForDelivery,
+    delivered,
+    exceptions,
+    pendingShopifyApproval
+  };
+}
+
+export function createUuid(): string {
+  return crypto.randomUUID();
+}

@@ -1,0 +1,206 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { Client, createClient } from '@libsql/client';
+import { seedDatabaseIfNeeded } from './seed';
+
+declare global {
+  // eslint-disable-next-line no-var
+  var __latamTrackerDbClient: Client | undefined;
+  // eslint-disable-next-line no-var
+  var __latamTrackerDbInitPromise: Promise<void> | undefined;
+}
+
+export function getRawClient(): Client {
+  if (globalThis.__latamTrackerDbClient) {
+    return globalThis.__latamTrackerDbClient;
+  }
+
+  const envUrl = process.env.DATABASE_URL?.trim();
+  let url = envUrl;
+
+  if (!url) {
+    const dataDir = path.join(process.cwd(), 'data');
+    if (!fs.existsSync(dataDir)) {
+      fs.mkdirSync(dataDir, { recursive: true });
+    }
+    url = `file:${path.join(dataDir, 'latam-tracker.db')}`;
+  }
+
+  const client = createClient({
+    url,
+    authToken: process.env.DATABASE_AUTH_TOKEN?.trim() || undefined
+  });
+
+  globalThis.__latamTrackerDbClient = client;
+  return client;
+}
+
+const SCHEMA_STATEMENTS = [
+  `CREATE TABLE IF NOT EXISTS admins (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS portal_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    brand_name TEXT NOT NULL,
+    brand_subtitle_es TEXT NOT NULL,
+    public_base_url TEXT NOT NULL,
+    primary_color TEXT NOT NULL,
+    logo_url TEXT,
+    support_whatsapp TEXT,
+    support_email TEXT,
+    message_template_es TEXT NOT NULL,
+    email_config_json TEXT,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS shipping_models (
+    id TEXT PRIMARY KEY,
+    name_pt TEXT NOT NULL,
+    name_es TEXT NOT NULL,
+    badge_es TEXT,
+    unit TEXT NOT NULL,
+    min_value INTEGER NOT NULL,
+    max_value INTEGER NOT NULL,
+    is_express INTEGER NOT NULL DEFAULT 0,
+    partner_handoff_default INTEGER NOT NULL DEFAULT 0,
+    absent_retry_default INTEGER NOT NULL DEFAULT 0,
+    auto_rules_json TEXT NOT NULL DEFAULT '[]',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    sort_order INTEGER NOT NULL DEFAULT 0
+  )`,
+  `CREATE TABLE IF NOT EXISTS shopify_stores (
+    id TEXT PRIMARY KEY,
+    store_label TEXT NOT NULL,
+    shop_domain TEXT NOT NULL UNIQUE,
+    default_country TEXT NOT NULL,
+    access_token TEXT NOT NULL,
+    webhook_secret TEXT NOT NULL,
+    api_version TEXT NOT NULL DEFAULT '2025-01',
+    default_shipping_model_id TEXT,
+    rate_mappings_json TEXT NOT NULL DEFAULT '[]',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    last_sync_at TEXT,
+    created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS products (
+    id TEXT PRIMARY KEY,
+    shopify_product_id TEXT,
+    name_es TEXT NOT NULL,
+    internal_name_pt TEXT,
+    sku TEXT,
+    image_url TEXT,
+    variants_json TEXT NOT NULL DEFAULT '[]',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS shipments (
+    id TEXT PRIMARY KEY,
+    tracking_code TEXT NOT NULL UNIQUE,
+    country_code TEXT NOT NULL,
+    shopify_store_id TEXT,
+    shopify_order_id TEXT,
+    shopify_order_number TEXT,
+    shopify_sync_status TEXT NOT NULL DEFAULT 'MANUAL',
+    shopify_sync_error TEXT,
+    shopify_fulfillment_id TEXT,
+    customer_name TEXT NOT NULL,
+    customer_email TEXT NOT NULL,
+    customer_phone TEXT,
+    address_line1 TEXT NOT NULL,
+    address_line2 TEXT,
+    neighborhood TEXT NOT NULL,
+    city TEXT NOT NULL,
+    state TEXT NOT NULL,
+    postal_code TEXT,
+    shipping_model_id TEXT NOT NULL,
+    current_status TEXT NOT NULL,
+    auto_progression INTEGER NOT NULL DEFAULT 1,
+    partner_handoff_enabled INTEGER NOT NULL DEFAULT 0,
+    absent_retry_enabled INTEGER NOT NULL DEFAULT 0,
+    next_attempt_at TEXT,
+    attempt_count INTEGER NOT NULL DEFAULT 0,
+    estimated_min TEXT NOT NULL,
+    estimated_max TEXT NOT NULL,
+    internal_notes TEXT,
+    refund_data_json TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    delivered_at TEXT
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shipments_tracking_code ON shipments(tracking_code)`,
+  `CREATE INDEX IF NOT EXISTS idx_shipments_country ON shipments(country_code)`,
+  `CREATE INDEX IF NOT EXISTS idx_shipments_status ON shipments(current_status)`,
+  `CREATE INDEX IF NOT EXISTS idx_shipments_shopify_sync ON shipments(shopify_sync_status)`,
+  `CREATE TABLE IF NOT EXISTS shipment_items (
+    id TEXT PRIMARY KEY,
+    shipment_id TEXT NOT NULL,
+    product_id TEXT,
+    product_name_es_snapshot TEXT NOT NULL,
+    product_image_snapshot TEXT,
+    variant_label TEXT,
+    quantity INTEGER NOT NULL DEFAULT 1,
+    FOREIGN KEY (shipment_id) REFERENCES shipments(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_shipment_items_shipment ON shipment_items(shipment_id)`,
+  `CREATE TABLE IF NOT EXISTS tracking_events (
+    id TEXT PRIMARY KEY,
+    shipment_id TEXT NOT NULL,
+    status_code TEXT NOT NULL,
+    title_es TEXT NOT NULL,
+    description_es TEXT NOT NULL,
+    location_label TEXT NOT NULL,
+    source TEXT NOT NULL DEFAULT 'MANUAL',
+    occurred_at TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY (shipment_id) REFERENCES shipments(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_tracking_events_shipment ON tracking_events(shipment_id)`,
+  `CREATE TABLE IF NOT EXISTS scheduled_events (
+    id TEXT PRIMARY KEY,
+    shipment_id TEXT NOT NULL,
+    status_code TEXT NOT NULL,
+    title_es TEXT NOT NULL,
+    description_es TEXT NOT NULL,
+    location_label TEXT NOT NULL,
+    scheduled_for TEXT NOT NULL,
+    state TEXT NOT NULL DEFAULT 'PENDING',
+    FOREIGN KEY (shipment_id) REFERENCES shipments(id) ON DELETE CASCADE
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_scheduled_events_pending ON scheduled_events(state, scheduled_for)`
+];
+
+export async function getDb(): Promise<Client> {
+  const client = getRawClient();
+  if (!globalThis.__latamTrackerDbInitPromise) {
+    globalThis.__latamTrackerDbInitPromise = (async () => {
+      for (const stmt of SCHEMA_STATEMENTS) {
+        await client.execute(stmt);
+      }
+      // Ensure additional columns exist on existing tables without creating any new DB
+      const alterStatements = [
+        'ALTER TABLE shipments ADD COLUMN refund_data_json TEXT',
+        'ALTER TABLE shipping_models ADD COLUMN partner_handoff_default INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE shipping_models ADD COLUMN absent_retry_default INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE shipments ADD COLUMN partner_handoff_enabled INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE shipments ADD COLUMN absent_retry_enabled INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE shipments ADD COLUMN next_attempt_at TEXT',
+        'ALTER TABLE shipments ADD COLUMN attempt_count INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE portal_settings ADD COLUMN email_config_json TEXT'
+      ];
+      for (const alt of alterStatements) {
+        try {
+          await client.execute(alt);
+        } catch {
+          // Column already exists
+        }
+      }
+      await seedDatabaseIfNeeded(client);
+    })();
+  }
+  await globalThis.__latamTrackerDbInitPromise;
+  return client;
+}

@@ -1,0 +1,103 @@
+import React from 'react';
+import { Box } from 'lucide-react';
+import { getPortalSettings } from '@/lib/db/queries';
+import { PublicSearchForm } from '@/components/public/PublicSearchForm';
+
+export const dynamic = 'force-dynamic';
+
+export default async function PublicHomePage() {
+  const settings = await getPortalSettings();
+
+  const whatsappHref = settings.supportWhatsapp
+    ? `https://wa.me/${settings.supportWhatsapp.replace(/\D/g, '')}?text=${encodeURIComponent(
+        'Hola, deseo realizar una consulta sobre mi número de guía.'
+      )}`
+    : null;
+
+  return (
+    <div className="min-h-screen flex flex-col bg-[#F6F7F9] text-slate-900">
+      {/* Corporate Carrier Top Bar */}
+      <header className="w-full bg-white border-b border-slate-200">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
+          <div className="flex items-center gap-2.5">
+            {settings.logoUrl ? (
+              <img
+                src={settings.logoUrl}
+                alt={settings.brandName}
+                className="h-7 w-auto object-contain"
+              />
+            ) : (
+              <div
+                style={{ backgroundColor: settings.primaryColor || '#0f172a' }}
+                className="w-7 h-7 rounded flex items-center justify-center text-white"
+              >
+                <Box className="w-4 h-4" />
+              </div>
+            )}
+            <span className="font-semibold text-sm sm:text-base tracking-tight text-slate-900">
+              {settings.brandName}
+            </span>
+          </div>
+
+          <div className="flex items-center gap-4 text-xs text-slate-500">
+            <span className="hidden sm:inline font-mono text-[11px] tracking-wider text-slate-400">
+              AR · CL · CO · MX
+            </span>
+            {whatsappHref ? (
+              <a
+                href={whatsappHref}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-medium text-slate-600 hover:text-slate-900 transition-colors"
+              >
+                Atención al cliente
+              </a>
+            ) : settings.supportEmail ? (
+              <a
+                href={`mailto:${settings.supportEmail}`}
+                className="font-medium text-slate-600 hover:text-slate-900 transition-colors"
+              >
+                Contacto
+              </a>
+            ) : null}
+          </div>
+        </div>
+      </header>
+
+      {/* Single Focused Carrier Lookup Container */}
+      <main className="flex-1 flex flex-col justify-center px-4 py-10 sm:py-16">
+        <div className="w-full max-w-xl mx-auto">
+          <div className="bg-white border border-slate-200/90 rounded-lg shadow-[0_1px_3px_rgba(15,23,42,0.04)] overflow-hidden">
+            <div className="p-6 sm:p-8 space-y-5">
+              <div className="space-y-1.5">
+                <p className="text-[11px] font-semibold uppercase tracking-[0.08em] text-slate-400">
+                  Seguimiento de envíos
+                </p>
+                <h1 className="text-xl sm:text-2xl font-semibold text-slate-900 tracking-tight">
+                  Consulte el estado de su guía
+                </h1>
+                <p className="text-xs sm:text-sm text-slate-500 leading-relaxed">
+                  Ingrese el código de seguimiento asignado a su orden para visualizar el historial operativo y la fecha estimada de entrega.
+                </p>
+              </div>
+
+              <PublicSearchForm primaryColor={settings.primaryColor} />
+            </div>
+
+            <div className="px-6 sm:px-8 py-3.5 bg-slate-50/80 border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-500">
+              <span>Cobertura regional: Argentina, Chile, Colombia y México</span>
+              <span className="text-slate-400">Actualización automática por huso horario</span>
+            </div>
+          </div>
+        </div>
+      </main>
+
+      <footer className="border-t border-slate-200/80 bg-white py-4">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 flex flex-col sm:flex-row items-center justify-between gap-2 text-[11px] text-slate-400">
+          <span>© {new Date().getFullYear()} {settings.brandName}</span>
+          <span>Sistema de Trazabilidad y Distribución Logística</span>
+        </div>
+      </footer>
+    </div>
+  );
+}
