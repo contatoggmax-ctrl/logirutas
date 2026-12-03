@@ -288,11 +288,10 @@ export function TrackingResultClient({ data }: { data: PublicTrackingData }) {
 
           {/* 4. Clean Carrier Activity Log */}
           <div className="px-5 py-4">
-            <div className="flex items-center justify-between mb-3">
+            <div className="mb-3">
               <h2 className="text-[10px] font-semibold uppercase tracking-[0.08em] text-slate-400">
                 Historial de seguimiento
               </h2>
-              <span className="text-[11px] text-slate-400">{country.tzShortLabelEs}</span>
             </div>
 
             <div className="space-y-0">

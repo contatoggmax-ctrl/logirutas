@@ -100,7 +100,7 @@ export default async function PublicHomePage() {
 
             <div className="px-6 sm:px-7 py-3 bg-slate-50/80 border-t border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-[11px] text-slate-500">
               <span>Cobertura regional: Argentina, Chile, Colombia y México</span>
-              <span className="text-slate-400">Actualización automática por huso horario</span>
+              <span className="text-slate-400">Trazabilidad logística en línea</span>
             </div>
           </div>
         </div>
