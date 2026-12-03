@@ -28,7 +28,7 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
     'Hola {nombre}, le informamos que su envío ({producto}) ha sido registrado en {marca}.\n\nN.º de guía: {codigo}\nServicio: {plazo}\nSeguimiento en línea: {link}';
 
   await client.execute({
-    sql: `INSERT INTO portal_settings (
+    sql: `INSERT OR IGNORE INTO portal_settings (
       id, brand_name, brand_subtitle_es, public_base_url, primary_color, logo_url,
       support_whatsapp, support_email, message_template_es, updated_at
     ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -115,7 +115,7 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
 
   for (const sm of shippingModels) {
     await client.execute({
-      sql: `INSERT INTO shipping_models (
+      sql: `INSERT OR IGNORE INTO shipping_models (
         id, name_pt, name_es, badge_es, unit, min_value, max_value,
         is_express, auto_rules_json, is_active, sort_order
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
@@ -138,7 +138,7 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
   const demoStoreMxId = 'store-demo-mx';
   const demoStoreClId = 'store-demo-cl';
   await client.execute({
-    sql: `INSERT INTO shopify_stores (
+    sql: `INSERT OR IGNORE INTO shopify_stores (
       id, store_label, shop_domain, default_country, access_token, webhook_secret,
       api_version, default_shipping_model_id, rate_mappings_json, is_active, last_sync_at, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, '2025-01', ?, ?, 1, ?, ?)`,
@@ -161,7 +161,7 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
   });
 
   await client.execute({
-    sql: `INSERT INTO shopify_stores (
+    sql: `INSERT OR IGNORE INTO shopify_stores (
       id, store_label, shop_domain, default_country, access_token, webhook_secret,
       api_version, default_shipping_model_id, rate_mappings_json, is_active, last_sync_at, created_at
     ) VALUES (?, ?, ?, ?, ?, ?, '2025-01', ?, ?, 1, ?, ?)`,
@@ -221,7 +221,7 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
 
   for (const p of demoProducts) {
     await client.execute({
-      sql: `INSERT INTO products (
+      sql: `INSERT OR IGNORE INTO products (
         id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
         variants_json, is_active, created_at, updated_at
       ) VALUES (?, NULL, ?, ?, ?, ?, ?, 1, ?, ?)`,
@@ -419,8 +419,8 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
         ? new Date(now.getTime() - 4 * 3600_000).toISOString()
         : null;
 
-    await client.execute({
-      sql: `INSERT INTO shipments (
+    const shipInsert = await client.execute({
+      sql: `INSERT OR IGNORE INTO shipments (
         id, tracking_code, country_code, shopify_store_id, shopify_order_id, shopify_order_number,
         shopify_sync_status, shopify_sync_error, shopify_fulfillment_id, customer_name, customer_email,
         customer_phone, address_line1, address_line2, neighborhood, city, state, postal_code,
@@ -454,6 +454,10 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
         deliveredAt
       ]
     });
+
+    if (shipInsert.rowsAffected === 0) {
+      continue;
+    }
 
     await client.execute({
       sql: `INSERT INTO shipment_items (

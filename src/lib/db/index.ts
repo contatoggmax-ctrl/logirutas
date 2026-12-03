@@ -15,20 +15,36 @@ export function getRawClient(): Client {
     return globalThis.__latamTrackerDbClient;
   }
 
-  const envUrl = process.env.DATABASE_URL?.trim();
-  let url = envUrl;
+  const rawEnvUrl =
+    process.env.DATABASE_URL ||
+    process.env.TURSO_DATABASE_URL ||
+    process.env.LIBSQL_URL ||
+    '';
+  let url = rawEnvUrl.replace(/^["']|["']$/g, '').trim();
+
+  const rawEnvToken =
+    process.env.DATABASE_AUTH_TOKEN ||
+    process.env.TURSO_AUTH_TOKEN ||
+    process.env.LIBSQL_AUTH_TOKEN ||
+    '';
+  const authToken = rawEnvToken.replace(/^["']|["']$/g, '').trim() || undefined;
 
   if (!url) {
-    const dataDir = path.join(process.cwd(), 'data');
-    if (!fs.existsSync(dataDir)) {
-      fs.mkdirSync(dataDir, { recursive: true });
+    const isServerless = Boolean(process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME);
+    if (isServerless) {
+      url = 'file:/tmp/latam-tracker.db';
+    } else {
+      const dataDir = path.join(process.cwd(), 'data');
+      if (!fs.existsSync(dataDir)) {
+        fs.mkdirSync(dataDir, { recursive: true });
+      }
+      url = `file:${path.join(dataDir, 'latam-tracker.db')}`;
     }
-    url = `file:${path.join(dataDir, 'latam-tracker.db')}`;
   }
 
   const client = createClient({
     url,
-    authToken: process.env.DATABASE_AUTH_TOKEN?.trim() || undefined
+    authToken
   });
 
   globalThis.__latamTrackerDbClient = client;
@@ -199,7 +215,10 @@ export async function getDb(): Promise<Client> {
         }
       }
       await seedDatabaseIfNeeded(client);
-    })();
+    })().catch((err) => {
+      globalThis.__latamTrackerDbInitPromise = undefined;
+      throw err;
+    });
   }
   await globalThis.__latamTrackerDbInitPromise;
   return client;
