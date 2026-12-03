@@ -18,13 +18,13 @@ export default async function PublicHomePage() {
     <div className="min-h-screen flex flex-col bg-[#F6F7F9] text-slate-900">
       {/* Corporate Carrier Top Bar */}
       <header className="w-full bg-white border-b border-slate-200 relative z-20">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-16 sm:h-[72px] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             {settings.logoUrl ? (
               <img
                 src={settings.logoUrl}
                 alt={settings.brandName}
-                className="h-10 sm:h-11 w-auto max-w-[220px] object-contain"
+                className="h-11 sm:h-12 w-auto max-w-[240px] object-contain"
               />
             ) : (
               <>

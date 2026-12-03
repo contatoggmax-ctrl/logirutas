@@ -56,7 +56,7 @@ export function mapPortalSettings(row: Row): PortalSettings {
     brandSubtitleEs: String(row.brand_subtitle_es),
     publicBaseUrl: String(row.public_base_url || ''),
     primaryColor: String(row.primary_color || '#0f172a'),
-    logoUrl: row.logo_url ? String(row.logo_url) : null,
+    logoUrl: row.logo_url ? String(row.logo_url) : '/logo-logirutas.png',
     supportWhatsapp: row.support_whatsapp ? String(row.support_whatsapp) : null,
     supportEmail: row.support_email ? String(row.support_email) : null,
     messageTemplateEs: String(row.message_template_es),

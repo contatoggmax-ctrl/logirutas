@@ -45,14 +45,21 @@ async function compressLogoToDataUri(file: File): Promise<string> {
         ctx.clearRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
 
-        // Auto-trim empty transparent borders so the logo fills header height cleanly
+        // Auto-trim empty transparent OR solid white borders so the logo fills header height cleanly
         const imgData = ctx.getImageData(0, 0, width, height);
         const data = imgData.data;
+        const cornerWhite = data[0] > 240 && data[1] > 240 && data[2] > 240 && data[3] > 240;
         let minX = width, minY = height, maxX = -1, maxY = -1;
         for (let y = 0; y < height; y++) {
           for (let x = 0; x < width; x++) {
-            const alpha = data[(y * width + x) * 4 + 3];
-            if (alpha > 10) {
+            const idx = (y * width + x) * 4;
+            const r = data[idx];
+            const g = data[idx + 1];
+            const b = data[idx + 2];
+            const alpha = data[idx + 3];
+            const isBlank =
+              alpha <= 10 || (cornerWhite && r > 242 && g > 242 && b > 242);
+            if (!isBlank) {
               if (x < minX) minX = x;
               if (x > maxX) maxX = x;
               if (y < minY) minY = y;
@@ -62,14 +69,17 @@ async function compressLogoToDataUri(file: File): Promise<string> {
         }
 
         if (maxX >= minX && maxY >= minY) {
-          const trimW = maxX - minX + 1;
-          const trimH = maxY - minY + 1;
+          const pad = 2;
+          const sx = Math.max(0, minX - pad);
+          const sy = Math.max(0, minY - pad);
+          const trimW = Math.min(width - sx, maxX - minX + 1 + pad * 2);
+          const trimH = Math.min(height - sy, maxY - minY + 1 + pad * 2);
           const trimmed = document.createElement('canvas');
           trimmed.width = trimW;
           trimmed.height = trimH;
           const tCtx = trimmed.getContext('2d');
           if (tCtx) {
-            tCtx.drawImage(canvas, minX, minY, trimW, trimH, 0, 0, trimW, trimH);
+            tCtx.drawImage(canvas, sx, sy, trimW, trimH, 0, 0, trimW, trimH);
             resolve(trimmed.toDataURL('image/webp', 0.92));
             return;
           }
@@ -181,12 +191,25 @@ export default function AdminConfiguracoesPage() {
     }
   };
 
+  const handleRestoreOfficialLogo = async () => {
+    setLogoUrl('/logo-logirutas.png');
+    const res = await fetch('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ logoUrl: '/logo-logirutas.png' })
+    });
+    if (res.ok) {
+      router.refresh();
+      toast('Logo oficial LogiRutas restaurada e aplicada!', 'success');
+    }
+  };
+
   const handleRemoveLogo = async () => {
     setLogoUrl('');
     const res = await fetch('/api/admin/settings', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ logoUrl: '' })
+      body: JSON.stringify({ logoUrl: '__NONE__' })
     });
     if (res.ok) {
       router.refresh();
@@ -599,6 +622,16 @@ export default function AdminConfiguracoesPage() {
                     className="hidden"
                   />
                 </label>
+                {logoUrl !== '/logo-logirutas.png' && (
+                  <button
+                    type="button"
+                    onClick={handleRestoreOfficialLogo}
+                    className="h-9 inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white hover:bg-slate-50 px-2.5 text-xs font-medium text-slate-700 cursor-pointer shrink-0"
+                    title="Usar logo oficial LogiRutas"
+                  >
+                    Logo LogiRutas
+                  </button>
+                )}
                 {logoUrl && (
                   <button
                     type="button"

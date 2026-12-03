@@ -85,7 +85,7 @@ export function AdminShell({
             <img
               src={logoUrl}
               alt={brandName}
-              className="h-9 w-auto max-w-[175px] object-contain drop-shadow-[0_1px_1px_rgba(15,23,42,0.14)] shrink-0"
+              className="h-10 w-auto max-w-[180px] object-contain shrink-0"
             />
           ) : (
             <>

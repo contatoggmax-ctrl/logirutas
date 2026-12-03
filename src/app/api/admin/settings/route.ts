@@ -49,7 +49,11 @@ export async function PATCH(req: NextRequest) {
         body.brandSubtitleEs ?? current.brandSubtitleEs,
         body.publicBaseUrl !== undefined ? String(body.publicBaseUrl).trim() : current.publicBaseUrl,
         body.primaryColor ?? current.primaryColor,
-        body.logoUrl !== undefined ? (body.logoUrl ? String(body.logoUrl).trim() : null) : current.logoUrl,
+        body.logoUrl !== undefined
+          ? String(body.logoUrl).trim() === '__NONE__'
+            ? null
+            : String(body.logoUrl).trim() || '/logo-logirutas.png'
+          : current.logoUrl,
         body.supportWhatsapp !== undefined
           ? body.supportWhatsapp
             ? String(body.supportWhatsapp).trim()
