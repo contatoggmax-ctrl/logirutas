@@ -31,12 +31,20 @@ export default async function TrackCodePage({
         <header className="bg-white border-b border-slate-200">
           <div className="max-w-2xl mx-auto px-4 h-13 py-3 flex items-center justify-between">
             <Link href="/" className="flex items-center gap-2">
-              <div
-                style={{ backgroundColor: settings.primaryColor || '#0f172a' }}
-                className="w-6 h-6 rounded flex items-center justify-center text-white"
-              >
-                <Box className="w-3.5 h-3.5" />
-              </div>
+              {settings.logoUrl ? (
+                <img
+                  src={settings.logoUrl}
+                  alt={settings.brandName}
+                  className="h-7 w-auto max-w-[150px] object-contain"
+                />
+              ) : (
+                <div
+                  style={{ backgroundColor: settings.primaryColor || '#0f172a' }}
+                  className="w-6 h-6 rounded flex items-center justify-center text-white"
+                >
+                  <Box className="w-3.5 h-3.5" />
+                </div>
+              )}
               <span className="font-semibold text-sm">{settings.brandName}</span>
             </Link>
             <Link href="/" className="text-xs text-slate-500 hover:text-slate-900 flex items-center gap-1">

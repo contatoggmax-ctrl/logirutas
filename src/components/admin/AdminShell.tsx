@@ -31,10 +31,12 @@ const NAV_ITEMS = [
 
 export function AdminShell({
   children,
-  brandName
+  brandName,
+  logoUrl
 }: {
   children: React.ReactNode;
   brandName: string;
+  logoUrl?: string | null;
 }) {
   const pathname = usePathname();
   const router = useRouter();
@@ -79,9 +81,17 @@ export function AdminShell({
       {/* Enterprise White Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-56 lg:fixed lg:inset-y-0 bg-white border-r border-slate-200 z-30">
         <div className="h-14 px-4 flex items-center gap-2.5 border-b border-slate-200">
-          <div className="w-7 h-7 rounded bg-slate-900 flex items-center justify-center text-white shrink-0">
-            <Box className="w-4 h-4" />
-          </div>
+          {logoUrl ? (
+            <img
+              src={logoUrl}
+              alt={brandName}
+              className="h-7 w-auto max-w-[90px] object-contain shrink-0"
+            />
+          ) : (
+            <div className="w-7 h-7 rounded bg-slate-900 flex items-center justify-center text-white shrink-0">
+              <Box className="w-4 h-4" />
+            </div>
+          )}
           <div className="min-w-0">
             <span className="font-semibold text-[13px] text-slate-900 block truncate leading-tight">
               {brandName}

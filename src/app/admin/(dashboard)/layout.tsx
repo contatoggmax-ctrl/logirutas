@@ -17,5 +17,9 @@ export default async function AdminDashboardLayout({
   }
 
   const settings = await getPortalSettings();
-  return <AdminShell brandName={settings.brandName}>{children}</AdminShell>;
+  return (
+    <AdminShell brandName={settings.brandName} logoUrl={settings.logoUrl}>
+      {children}
+    </AdminShell>
+  );
 }

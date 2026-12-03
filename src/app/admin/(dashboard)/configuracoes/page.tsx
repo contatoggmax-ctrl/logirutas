@@ -1,9 +1,55 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Save, Palette, ShieldCheck, MessageSquare, Mail, Send, HelpCircle } from 'lucide-react';
+import { Save, Palette, ShieldCheck, MessageSquare, Mail, Send, HelpCircle, Upload, Trash2, Box } from 'lucide-react';
 import { EmailWorkspaceConfig } from '@/lib/types';
 import { useToast } from '@/components/ui/ToastProvider';
+
+async function compressLogoToDataUri(file: File): Promise<string> {
+  if (file.type === 'image/svg+xml') {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onerror = () => reject(new Error('Falha ao ler SVG'));
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsDataURL(file);
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Falha ao ler imagem'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('Formato de imagem inválido'));
+      img.onload = () => {
+        const maxDim = 420;
+        let width = img.width;
+        let height = img.height;
+        if (width > maxDim || height > maxDim) {
+          if (width > height) {
+            height = Math.round((height * maxDim) / width);
+            width = maxDim;
+          } else {
+            width = Math.round((width * maxDim) / height);
+            height = maxDim;
+          }
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas não suportado'));
+          return;
+        }
+        ctx.clearRect(0, 0, width, height);
+        ctx.drawImage(img, 0, 0, width, height);
+        resolve(canvas.toDataURL('image/webp', 0.9));
+      };
+      img.src = String(reader.result);
+    };
+    reader.readAsDataURL(file);
+  });
+}
 
 const DEFAULT_EMAIL_STATE: EmailWorkspaceConfig = {
   enabled: false,
@@ -79,6 +125,18 @@ export default function AdminConfiguracoesPage() {
       }
     })();
   }, []);
+
+  const handleLogoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const dataUri = await compressLogoToDataUri(file);
+      setLogoUrl(dataUri);
+      toast('Logo carregada! Clique em "Salvar" para aplicar no portal.', 'info');
+    } catch {
+      toast('Não foi possível processar o arquivo da logo.', 'error');
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -451,17 +509,63 @@ export default function AdminConfiguracoesPage() {
               </div>
             </div>
 
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-medium text-slate-700 mb-1">
-                URL da Logo (Opcional)
+            <div className="sm:col-span-2 space-y-2">
+              <label className="block text-xs font-medium text-slate-700">
+                Logo da Empresa (Envie do computador ou cole uma URL direta)
               </label>
-              <input
-                type="text"
-                value={logoUrl}
-                onChange={(e) => setLogoUrl(e.target.value)}
-                placeholder="https://..."
-                className="w-full h-9 rounded-md border border-slate-300 px-3 text-xs"
-              />
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  type="text"
+                  value={logoUrl.startsWith('data:') ? 'Imagem carregada do computador (pronta para salvar)' : logoUrl}
+                  onChange={(e) => setLogoUrl(e.target.value)}
+                  readOnly={logoUrl.startsWith('data:')}
+                  placeholder="https://... ou clique em Subir Logo"
+                  className="flex-1 min-w-[200px] h-9 rounded-md border border-slate-300 px-3 text-xs"
+                />
+                <label className="h-9 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-slate-50 hover:bg-slate-100 px-3 text-xs font-semibold text-slate-800 cursor-pointer shrink-0">
+                  <Upload className="w-3.5 h-3.5" />
+                  Subir Logo
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={handleLogoUpload}
+                    className="hidden"
+                  />
+                </label>
+                {logoUrl && (
+                  <button
+                    type="button"
+                    onClick={() => setLogoUrl('')}
+                    className="h-9 inline-flex items-center gap-1 rounded-md border border-rose-200 text-rose-600 hover:bg-rose-50 px-2.5 text-xs font-medium cursor-pointer"
+                    title="Remover logo"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-3 p-2.5 rounded-md bg-slate-50 border border-slate-200/80">
+                <span className="text-[11px] font-medium text-slate-500">Prévia no topo:</span>
+                <div className="flex items-center gap-2 bg-white border border-slate-200 rounded px-3 py-1.5">
+                  {logoUrl ? (
+                    <img
+                      src={logoUrl}
+                      alt={brandName || 'Logo'}
+                      className="h-7 w-auto max-w-[140px] object-contain"
+                    />
+                  ) : (
+                    <div
+                      style={{ backgroundColor: primaryColor || '#0f172a' }}
+                      className="w-6 h-6 rounded flex items-center justify-center text-white"
+                    >
+                      <Box className="w-3.5 h-3.5" />
+                    </div>
+                  )}
+                  <span className="text-xs font-semibold text-slate-900">
+                    {brandName || 'LogiRutas'}
+                  </span>
+                </div>
+              </div>
             </div>
           </div>
 

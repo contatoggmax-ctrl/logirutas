@@ -24,7 +24,7 @@ export default async function PublicHomePage() {
               <img
                 src={settings.logoUrl}
                 alt={settings.brandName}
-                className="h-7 w-auto object-contain"
+                className="h-8 w-auto max-w-[160px] object-contain"
               />
             ) : (
               <div

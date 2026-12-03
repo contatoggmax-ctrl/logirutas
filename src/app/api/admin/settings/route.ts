@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { revalidatePath } from 'next/cache';
 import { getDb } from '@/lib/db';
 import { getAdminSession, hashPassword } from '@/lib/auth';
 import { getPortalSettings } from '@/lib/db/queries';
@@ -80,6 +81,7 @@ export async function PATCH(req: NextRequest) {
     }
 
     const updated = await getPortalSettings();
+    revalidatePath('/', 'layout');
     return NextResponse.json({ ok: true, settings: updated });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Erro ao salvar configurações.';

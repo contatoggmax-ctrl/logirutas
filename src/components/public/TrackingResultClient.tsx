@@ -88,7 +88,7 @@ export function TrackingResultClient({ data }: { data: PublicTrackingData }) {
               <img
                 src={data.portal.logoUrl}
                 alt={data.portal.brandName}
-                className="h-6 w-auto object-contain"
+                className="h-7 w-auto max-w-[150px] object-contain"
               />
             ) : (
               <div
