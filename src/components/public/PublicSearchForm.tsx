@@ -41,9 +41,9 @@ export function PublicSearchForm({
         </div>
         <button
           type="submit"
-          disabled={loading || !code.trim()}
+          disabled={loading}
           style={{ backgroundColor: primaryColor || '#0f172a' }}
-          className="h-11 inline-flex items-center justify-center gap-2 rounded-md px-5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-50 transition-opacity whitespace-nowrap cursor-pointer"
+          className="h-11 inline-flex items-center justify-center gap-2 rounded-md px-5 text-sm font-medium text-white hover:opacity-90 disabled:opacity-75 transition-opacity whitespace-nowrap cursor-pointer"
         >
           <span>{loading ? 'Consultando...' : 'Consultar envío'}</span>
           <ArrowRight className="w-4 h-4" />
