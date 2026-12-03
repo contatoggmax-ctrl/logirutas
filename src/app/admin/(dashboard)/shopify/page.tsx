@@ -32,6 +32,9 @@ export default function AdminShopifyHubPage() {
   const [storeLabel, setStoreLabel] = useState('');
   const [shopDomain, setShopDomain] = useState('');
   const [defaultCountry, setDefaultCountry] = useState<CountryCode>('MX');
+  const [authMode, setAuthMode] = useState<'DEV_DASHBOARD' | 'LEGACY_TOKEN'>('DEV_DASHBOARD');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
   const [accessToken, setAccessToken] = useState('');
   const [webhookSecret, setWebhookSecret] = useState('');
   const [defaultShippingModelId, setDefaultShippingModelId] = useState('sla-express-24-48');
@@ -54,6 +57,9 @@ export default function AdminShopifyHubPage() {
     setStoreLabel('');
     setShopDomain('');
     setDefaultCountry('MX');
+    setAuthMode('DEV_DASHBOARD');
+    setClientId('');
+    setClientSecret('');
     setAccessToken('');
     setWebhookSecret('');
     setDefaultShippingModelId(shippingModels[0]?.id || 'sla-express-24-48');
@@ -65,7 +71,19 @@ export default function AdminShopifyHubPage() {
     setStoreLabel(st.storeLabel);
     setShopDomain(st.shopDomain);
     setDefaultCountry(st.defaultCountry);
-    setAccessToken(st.accessToken);
+    if (st.accessToken.startsWith('cc:')) {
+      const rest = st.accessToken.slice(3);
+      const sep = rest.indexOf(':');
+      setAuthMode('DEV_DASHBOARD');
+      setClientId(sep > 0 ? rest.slice(0, sep) : '');
+      setClientSecret(sep > 0 ? rest.slice(sep + 1) : '');
+      setAccessToken('');
+    } else {
+      setAuthMode('LEGACY_TOKEN');
+      setClientId('');
+      setClientSecret('');
+      setAccessToken(st.accessToken);
+    }
     setWebhookSecret(st.webhookSecret);
     setDefaultShippingModelId(st.defaultShippingModelId || 'sla-express-24-48');
     setShowForm(true);
@@ -78,6 +96,11 @@ export default function AdminShopifyHubPage() {
       : '/api/admin/shopify/stores';
     const method = editingId ? 'PATCH' : 'POST';
 
+    const serializedToken =
+      authMode === 'DEV_DASHBOARD'
+        ? `cc:${clientId.trim()}:${clientSecret.trim()}`
+        : accessToken.trim();
+
     const res = await fetch(url, {
       method,
       headers: { 'Content-Type': 'application/json' },
@@ -85,8 +108,8 @@ export default function AdminShopifyHubPage() {
         storeLabel,
         shopDomain,
         defaultCountry,
-        accessToken,
-        webhookSecret,
+        accessToken: serializedToken,
+        webhookSecret: webhookSecret || (authMode === 'DEV_DASHBOARD' ? clientSecret.trim() : ''),
         defaultShippingModelId
       })
     });
@@ -201,10 +224,10 @@ export default function AdminShopifyHubPage() {
           </h2>
           <ol className="list-decimal list-inside space-y-2 text-xs sm:text-sm text-slate-200 leading-relaxed">
             <li>
-              No painel da sua loja Shopify, vá em <strong>Configurações → Apps e canais de vendas → Desenvolver apps → Criar um app</strong>.
+              Na tela do <strong>Dev Dashboard da Shopify</strong>, clique em <strong>&ldquo;Criar app manualmente&rdquo;</strong> (não precisa rodar CLI no terminal). Dê o nome de <code className="bg-slate-800 px-1.5 py-0.5 rounded text-blue-300">LogiRutas</code>.
             </li>
             <li>
-              Em <strong>Configurar escopos da API Admin</strong>, marque:{' '}
+              Na aba de <strong>Configuração / Versões</strong> do app, marque os escopos da API Admin:{' '}
               <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">read_orders</code>,{' '}
               <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">write_orders</code>,{' '}
               <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">read_products</code>,{' '}
@@ -219,11 +242,10 @@ export default function AdminShopifyHubPage() {
               </code>.
             </li>
             <li>
-              Clique em <strong>Instalar app</strong> e copie o token{' '}
-              <code className="bg-slate-800 px-1.5 py-0.5 rounded text-amber-300">shpat_...</code> para colar abaixo.
+              Clique em <strong>Liberar versão (Release)</strong> → <strong>Instalar na loja</strong> → vá em <strong>Configurações / Credenciais</strong> do app e copie o <strong>Client ID</strong> e o <strong>Client Secret</strong> para colar abaixo!
             </li>
             <li>
-              Para receber pedidos em tempo real, vá em <strong>Configurações → Notificações → Webhooks → Criar webhook</strong>, escolha o evento <strong>Pagamento do pedido (orders/paid)</strong> (ou Criação do pedido), formato JSON, e cole a <strong>URL de Webhook exclusiva</strong> gerada no card da loja abaixo!
+              Para receber pedidos em tempo real, no painel da sua loja vá em <strong>Configurações → Notificações → Webhooks → Criar webhook</strong>, escolha <strong>Pagamento do pedido (orders/paid)</strong> (ou Criação do pedido), formato JSON, e cole a <strong>URL de Webhook exclusiva</strong> exibida no card da loja!
             </li>
           </ol>
         </div>
@@ -312,24 +334,81 @@ export default function AdminShopifyHubPage() {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            <span className="text-xs font-semibold text-slate-600">Método de autenticação:</span>
+            <button
+              type="button"
+              onClick={() => setAuthMode('DEV_DASHBOARD')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                authMode === 'DEV_DASHBOARD'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              Dev Dashboard Shopify (Client ID + Secret)
+            </button>
+            <button
+              type="button"
+              onClick={() => setAuthMode('LEGACY_TOKEN')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
+                authMode === 'LEGACY_TOKEN'
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              Token Estático Legado (shpat_...)
+            </button>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            <div className="sm:col-span-1">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Admin API Access Token (shpat_...) *
-              </label>
-              <input
-                type="password"
-                value={accessToken}
-                onChange={(e) => setAccessToken(e.target.value)}
-                required
-                placeholder="shpat_xxxxxxxxxxxxxxxx"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
-              />
-            </div>
+            {authMode === 'DEV_DASHBOARD' ? (
+              <>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Client ID (Dev Dashboard) *
+                  </label>
+                  <input
+                    type="text"
+                    value={clientId}
+                    onChange={(e) => setClientId(e.target.value)}
+                    required
+                    placeholder="Cole o Client ID do app"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Client Secret (shpss_...) *
+                  </label>
+                  <input
+                    type="password"
+                    value={clientSecret}
+                    onChange={(e) => setClientSecret(e.target.value)}
+                    required
+                    placeholder="Cole o Client Secret"
+                    className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
+                  />
+                </div>
+              </>
+            ) : (
+              <div>
+                <label className="block text-xs font-semibold text-slate-700 mb-1">
+                  Admin API Access Token (shpat_...) *
+                </label>
+                <input
+                  type="password"
+                  value={accessToken}
+                  onChange={(e) => setAccessToken(e.target.value)}
+                  required
+                  placeholder="shpat_xxxxxxxxxxxxxxxx"
+                  className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
+                />
+              </div>
+            )}
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Webhook Signing Secret (Opcional)
+                Webhook Secret (Opcional — se vazio usa o Client Secret)
               </label>
               <input
                 type="text"
