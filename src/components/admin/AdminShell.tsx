@@ -85,21 +85,23 @@ export function AdminShell({
             <img
               src={logoUrl}
               alt={brandName}
-              className="h-7 w-auto max-w-[90px] object-contain shrink-0"
+              className="h-9 w-auto max-w-[175px] object-contain drop-shadow-[0_1px_1px_rgba(15,23,42,0.14)] shrink-0"
             />
           ) : (
-            <div className="w-7 h-7 rounded bg-slate-900 flex items-center justify-center text-white shrink-0">
-              <Box className="w-4 h-4" />
-            </div>
+            <>
+              <div className="w-7 h-7 rounded bg-slate-900 flex items-center justify-center text-white shrink-0">
+                <Box className="w-4 h-4" />
+              </div>
+              <div className="min-w-0">
+                <span className="font-semibold text-[13px] text-slate-900 block truncate leading-tight">
+                  {brandName}
+                </span>
+                <span className="text-[11px] text-slate-400 block leading-tight">
+                  Operações LATAM
+                </span>
+              </div>
+            </>
           )}
-          <div className="min-w-0">
-            <span className="font-semibold text-[13px] text-slate-900 block truncate leading-tight">
-              {brandName}
-            </span>
-            <span className="text-[11px] text-slate-400 block leading-tight">
-              Operações LATAM
-            </span>
-          </div>
         </div>
 
         {renderLinks()}

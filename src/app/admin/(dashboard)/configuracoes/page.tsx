@@ -44,6 +44,37 @@ async function compressLogoToDataUri(file: File): Promise<string> {
         }
         ctx.clearRect(0, 0, width, height);
         ctx.drawImage(img, 0, 0, width, height);
+
+        // Auto-trim empty transparent borders so the logo fills header height cleanly
+        const imgData = ctx.getImageData(0, 0, width, height);
+        const data = imgData.data;
+        let minX = width, minY = height, maxX = -1, maxY = -1;
+        for (let y = 0; y < height; y++) {
+          for (let x = 0; x < width; x++) {
+            const alpha = data[(y * width + x) * 4 + 3];
+            if (alpha > 10) {
+              if (x < minX) minX = x;
+              if (x > maxX) maxX = x;
+              if (y < minY) minY = y;
+              if (y > maxY) maxY = y;
+            }
+          }
+        }
+
+        if (maxX >= minX && maxY >= minY) {
+          const trimW = maxX - minX + 1;
+          const trimH = maxY - minY + 1;
+          const trimmed = document.createElement('canvas');
+          trimmed.width = trimW;
+          trimmed.height = trimH;
+          const tCtx = trimmed.getContext('2d');
+          if (tCtx) {
+            tCtx.drawImage(canvas, minX, minY, trimW, trimH, 0, 0, trimW, trimH);
+            resolve(trimmed.toDataURL('image/webp', 0.92));
+            return;
+          }
+        }
+
         resolve(canvas.toDataURL('image/webp', 0.9));
       };
       img.src = String(reader.result);
@@ -587,19 +618,21 @@ export default function AdminConfiguracoesPage() {
                     <img
                       src={logoUrl}
                       alt={brandName || 'Logo'}
-                      className="h-7 w-auto max-w-[140px] object-contain"
+                      className="h-10 w-auto max-w-[200px] object-contain drop-shadow-[0_1px_1px_rgba(15,23,42,0.14)]"
                     />
                   ) : (
-                    <div
-                      style={{ backgroundColor: primaryColor || '#0f172a' }}
-                      className="w-6 h-6 rounded flex items-center justify-center text-white"
-                    >
-                      <Box className="w-3.5 h-3.5" />
-                    </div>
+                    <>
+                      <div
+                        style={{ backgroundColor: primaryColor || '#0f172a' }}
+                        className="w-6 h-6 rounded flex items-center justify-center text-white"
+                      >
+                        <Box className="w-3.5 h-3.5" />
+                      </div>
+                      <span className="text-xs font-semibold text-slate-900">
+                        {brandName || 'LogiRutas'}
+                      </span>
+                    </>
                   )}
-                  <span className="text-xs font-semibold text-slate-900">
-                    {brandName || 'LogiRutas'}
-                  </span>
                 </div>
               </div>
             </div>

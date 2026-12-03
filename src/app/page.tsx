@@ -18,25 +18,27 @@ export default async function PublicHomePage() {
     <div className="min-h-screen flex flex-col bg-[#F6F7F9] text-slate-900">
       {/* Corporate Carrier Top Bar */}
       <header className="w-full bg-white border-b border-slate-200">
-        <div className="max-w-4xl mx-auto px-4 sm:px-6 h-14 flex items-center justify-between">
+        <div className="max-w-4xl mx-auto px-4 sm:px-6 h-16 flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             {settings.logoUrl ? (
               <img
                 src={settings.logoUrl}
                 alt={settings.brandName}
-                className="h-8 w-auto max-w-[160px] object-contain"
+                className="h-10 sm:h-11 w-auto max-w-[220px] object-contain drop-shadow-[0_1px_1px_rgba(15,23,42,0.14)]"
               />
             ) : (
-              <div
-                style={{ backgroundColor: settings.primaryColor || '#0f172a' }}
-                className="w-7 h-7 rounded flex items-center justify-center text-white"
-              >
-                <Box className="w-4 h-4" />
-              </div>
+              <>
+                <div
+                  style={{ backgroundColor: settings.primaryColor || '#0f172a' }}
+                  className="w-7 h-7 rounded flex items-center justify-center text-white"
+                >
+                  <Box className="w-4 h-4" />
+                </div>
+                <span className="font-semibold text-sm sm:text-base tracking-tight text-slate-900">
+                  {settings.brandName}
+                </span>
+              </>
             )}
-            <span className="font-semibold text-sm sm:text-base tracking-tight text-slate-900">
-              {settings.brandName}
-            </span>
           </div>
 
           <div className="flex items-center gap-4 text-xs text-slate-500">

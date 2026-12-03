@@ -82,25 +82,27 @@ export function TrackingResultClient({ data }: { data: PublicTrackingData }) {
     <div className="min-h-screen flex flex-col bg-[#F6F7F9] text-slate-900">
       {/* Minimalist Carrier Header */}
       <header className="bg-white border-b border-slate-200">
-        <div className="max-w-2xl mx-auto px-4 h-13 py-3 flex items-center justify-between gap-3">
+        <div className="max-w-2xl mx-auto px-4 py-2.5 flex items-center justify-between gap-3">
           <Link href="/" className="flex items-center gap-2">
             {data.portal.logoUrl ? (
               <img
                 src={data.portal.logoUrl}
                 alt={data.portal.brandName}
-                className="h-7 w-auto max-w-[150px] object-contain"
+                className="h-9 sm:h-10 w-auto max-w-[200px] object-contain drop-shadow-[0_1px_1px_rgba(15,23,42,0.14)]"
               />
             ) : (
-              <div
-                style={{ backgroundColor: data.portal.primaryColor || '#0f172a' }}
-                className="w-6 h-6 rounded flex items-center justify-center text-white"
-              >
-                <Box className="w-3.5 h-3.5" />
-              </div>
+              <>
+                <div
+                  style={{ backgroundColor: data.portal.primaryColor || '#0f172a' }}
+                  className="w-6 h-6 rounded flex items-center justify-center text-white"
+                >
+                  <Box className="w-3.5 h-3.5" />
+                </div>
+                <span className="font-semibold text-sm tracking-tight text-slate-900">
+                  {data.portal.brandName}
+                </span>
+              </>
             )}
-            <span className="font-semibold text-sm tracking-tight text-slate-900">
-              {data.portal.brandName}
-            </span>
           </Link>
 
           <Link
