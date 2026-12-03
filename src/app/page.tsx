@@ -72,7 +72,7 @@ export default async function PublicHomePage() {
           <img
             src="/banner-logirutas.jpg"
             alt={`${settings.brandName} — Flota y centro de distribución`}
-            className="w-full h-44 sm:h-64 md:h-72 object-cover object-[center_22%] block"
+            className="w-full h-44 sm:h-64 md:h-72 object-cover object-top block"
           />
           <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-slate-950/35 via-transparent to-transparent" />
         </div>
