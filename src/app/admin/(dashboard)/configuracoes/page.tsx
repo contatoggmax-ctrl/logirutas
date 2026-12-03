@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
+import { useRouter } from 'next/navigation';
 import { Save, Palette, ShieldCheck, MessageSquare, Mail, Send, HelpCircle, Upload, Trash2, Box } from 'lucide-react';
 import { EmailWorkspaceConfig } from '@/lib/types';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -71,6 +72,7 @@ const DEFAULT_EMAIL_STATE: EmailWorkspaceConfig = {
 
 export default function AdminConfiguracoesPage() {
   const { toast } = useToast();
+  const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [testingEmail, setTestingEmail] = useState(false);
@@ -132,9 +134,32 @@ export default function AdminConfiguracoesPage() {
     try {
       const dataUri = await compressLogoToDataUri(file);
       setLogoUrl(dataUri);
-      toast('Logo carregada! Clique em "Salvar" para aplicar no portal.', 'info');
+      const res = await fetch('/api/admin/settings', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ logoUrl: dataUri })
+      });
+      if (res.ok) {
+        router.refresh();
+        toast('Logo enviada e salva automaticamente no portal!', 'success');
+      } else {
+        toast('Logo carregada. Clique em Salvar para aplicar.', 'info');
+      }
     } catch {
       toast('Não foi possível processar o arquivo da logo.', 'error');
+    }
+  };
+
+  const handleRemoveLogo = async () => {
+    setLogoUrl('');
+    const res = await fetch('/api/admin/settings', {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ logoUrl: '' })
+    });
+    if (res.ok) {
+      router.refresh();
+      toast('Logo removida.', 'info');
     }
   };
 
@@ -162,6 +187,7 @@ export default function AdminConfiguracoesPage() {
       const data = await res.json();
       if (res.ok) {
         setNewAdminPassword('');
+        router.refresh();
         toast('Configurações salvas e aplicadas ao sistema!', 'success');
       } else {
         toast(data.error || 'Erro ao salvar configurações.', 'error');
@@ -441,11 +467,21 @@ export default function AdminConfiguracoesPage() {
 
         {/* Branding */}
         <section className="bg-white rounded-lg border border-slate-200 p-5 sm:p-6 shadow-[0_1px_2px_rgba(15,23,42,0.03)] space-y-4">
-          <div className="flex items-center gap-2">
-            <Palette className="w-4 h-4 text-slate-700" />
-            <h2 className="font-semibold text-sm text-slate-900">
-              Identidade do Portal Público (Espanhol)
-            </h2>
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Palette className="w-4 h-4 text-slate-700" />
+              <h2 className="font-semibold text-sm text-slate-900">
+                Identidade do Portal Público (Espanhol)
+              </h2>
+            </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="h-8 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs px-3 cursor-pointer disabled:opacity-50"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {saving ? 'Salvando...' : 'Salvar Identidade'}
+            </button>
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
@@ -535,7 +571,7 @@ export default function AdminConfiguracoesPage() {
                 {logoUrl && (
                   <button
                     type="button"
-                    onClick={() => setLogoUrl('')}
+                    onClick={handleRemoveLogo}
                     className="h-9 inline-flex items-center gap-1 rounded-md border border-rose-200 text-rose-600 hover:bg-rose-50 px-2.5 text-xs font-medium cursor-pointer"
                     title="Remover logo"
                   >
