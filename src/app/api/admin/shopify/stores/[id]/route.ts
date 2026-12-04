@@ -18,12 +18,23 @@ export async function PATCH(
     const body = await req.json();
     const db = await getDb();
 
+    const nextClientId =
+      body.clientId !== undefined
+        ? String(body.clientId || '').trim() || null
+        : existing.clientId;
+    const nextClientSecret =
+      body.clientSecret !== undefined && String(body.clientSecret).trim() !== ''
+        ? String(body.clientSecret).trim()
+        : existing.clientSecret;
+
     await db.execute({
       sql: `UPDATE shopify_stores
             SET store_label = ?,
                 shop_domain = ?,
                 default_country = ?,
                 access_token = ?,
+                client_id = ?,
+                client_secret = ?,
                 webhook_secret = ?,
                 default_shipping_model_id = ?,
                 rate_mappings_json = ?,
@@ -36,6 +47,8 @@ export async function PATCH(
           ? normalizeCountryCode(body.defaultCountry, existing.defaultCountry)
           : existing.defaultCountry,
         body.accessToken ?? existing.accessToken,
+        nextClientId,
+        nextClientSecret,
         body.webhookSecret ?? existing.webhookSecret,
         body.defaultShippingModelId !== undefined
           ? body.defaultShippingModelId

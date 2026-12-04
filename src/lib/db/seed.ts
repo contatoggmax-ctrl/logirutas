@@ -37,7 +37,7 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
       'Operador logístico y distribución de última milla en Latinoamérica',
       process.env.NEXT_PUBLIC_APP_URL || 'https://logirutas.com',
       '#0f172a',
-      '/logo-logirutas.png',
+      null,
       '+56900000000',
       'atencion@logirutas.com',
       defaultTemplateEs,

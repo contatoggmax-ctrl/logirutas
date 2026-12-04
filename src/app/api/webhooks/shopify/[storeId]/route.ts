@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getShopifyStoreById } from '@/lib/db/queries';
-import { parseClientCredentials, verifyShopifyWebhookHmac } from '@/lib/shopify/client';
+import { resolveAppCredentials, verifyShopifyWebhookHmac } from '@/lib/shopify/client';
 import { importShopifyOrderPayload, ShopifyOrderPayload } from '@/lib/shopify/sync';
 
 export async function POST(
@@ -16,13 +16,11 @@ export async function POST(
 
     const rawBody = await req.text();
     const hmacHeader = req.headers.get('x-shopify-hmac-sha256');
-    const creds = parseClientCredentials(store.accessToken);
-    const valid = verifyShopifyWebhookHmac(
-      rawBody,
-      hmacHeader,
-      store.webhookSecret,
+    const creds = resolveAppCredentials(store);
+    const valid = verifyShopifyWebhookHmac(rawBody, hmacHeader, store.webhookSecret, [
+      store.clientSecret,
       creds?.clientSecret
-    );
+    ]);
 
     if (!valid) {
       return NextResponse.json({ error: 'Invalid Shopify HMAC signature' }, { status: 401 });

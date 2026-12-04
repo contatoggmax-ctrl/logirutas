@@ -112,7 +112,10 @@ export function mapShopifyStore(row: Row): ShopifyStore {
     shopDomain: String(row.shop_domain),
     defaultCountry: String(row.default_country) as CountryCode,
     accessToken: String(row.access_token),
+    clientId: row.client_id ? String(row.client_id) : null,
+    clientSecret: row.client_secret ? String(row.client_secret) : null,
     webhookSecret: String(row.webhook_secret),
+    webhooksRegistered: Number(row.webhooks_registered || 0) === 1,
     apiVersion: String(row.api_version || '2025-01'),
     defaultShippingModelId: row.default_shipping_model_id ? String(row.default_shipping_model_id) : null,
     rateMappings: parseJsonSafe<RateMappingRule[]>(row.rate_mappings_json, []),
@@ -246,6 +249,21 @@ export async function listShopifyStores(): Promise<ShopifyStore[]> {
 export async function getShopifyStoreById(id: string): Promise<ShopifyStore | null> {
   const db = await getDb();
   const res = await db.execute({ sql: 'SELECT * FROM shopify_stores WHERE id = ?', args: [id] });
+  if (res.rows.length === 0) return null;
+  return mapShopifyStore(res.rows[0]);
+}
+
+export async function getShopifyStoreByDomain(shopDomain: string): Promise<ShopifyStore | null> {
+  const db = await getDb();
+  const clean = shopDomain
+    .trim()
+    .toLowerCase()
+    .replace(/^https?:\/\//, '')
+    .replace(/\/.*$/, '');
+  const res = await db.execute({
+    sql: 'SELECT * FROM shopify_stores WHERE LOWER(shop_domain) = ?',
+    args: [clean]
+  });
   if (res.rows.length === 0) return null;
   return mapShopifyStore(res.rows[0]);
 }

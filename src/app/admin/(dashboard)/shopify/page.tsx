@@ -9,30 +9,40 @@ import {
   RefreshCw,
   CheckCircle2,
   Trash2,
-  Zap,
   HelpCircle,
-  Edit3
+  Edit3,
+  ExternalLink,
+  Webhook,
+  ShieldCheck
 } from 'lucide-react';
 import { CountryCode, ShippingModel, ShopifyStore } from '@/lib/types';
 import { COUNTRIES, COUNTRY_LIST } from '@/lib/constants/countries';
 import { formatDateTimePt } from '@/lib/utils/dates';
 import { useToast } from '@/components/ui/ToastProvider';
 
+const REQUIRED_SCOPES_TEXT =
+  'read_orders, write_orders, read_products, read_fulfillments, write_fulfillments, read_merchant_managed_fulfillment_orders, write_merchant_managed_fulfillment_orders';
+
+type AuthMode = 'OAUTH' | 'CLIENT_CREDENTIALS' | 'LEGACY_TOKEN';
+
 export default function AdminShopifyHubPage() {
   const { toast } = useToast();
   const router = useRouter();
   const [stores, setStores] = useState<ShopifyStore[]>([]);
   const [shippingModels, setShippingModels] = useState<ShippingModel[]>([]);
+  const [envCredentialsConfigured, setEnvCredentialsConfigured] = useState(false);
+  const [originUrl, setOriginUrl] = useState('');
   const [showGuide, setShowGuide] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [savingForm, setSavingForm] = useState(false);
 
   // Store Form State
   const [storeLabel, setStoreLabel] = useState('');
   const [shopDomain, setShopDomain] = useState('');
   const [defaultCountry, setDefaultCountry] = useState<CountryCode>('MX');
-  const [authMode, setAuthMode] = useState<'DEV_DASHBOARD' | 'LEGACY_TOKEN'>('DEV_DASHBOARD');
+  const [authMode, setAuthMode] = useState<AuthMode>('OAUTH');
   const [clientId, setClientId] = useState('');
   const [clientSecret, setClientSecret] = useState('');
   const [accessToken, setAccessToken] = useState('');
@@ -45,19 +55,44 @@ export default function AdminShopifyHubPage() {
     if (res.ok) {
       setStores(data.stores || []);
       setShippingModels(data.shippingModels || []);
+      setEnvCredentialsConfigured(Boolean(data.envCredentialsConfigured));
     }
   }, []);
 
   useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setOriginUrl(window.location.origin);
+      const params = new URLSearchParams(window.location.search);
+      const oauthStatus = params.get('oauth');
+      if (oauthStatus === 'success') {
+        const stName = params.get('store') || 'Loja Shopify';
+        const wh = params.get('webhook');
+        toast(
+          wh === 'auto'
+            ? `${stName} autorizada com sucesso (shpat_ permanente) e Webhook orders/paid ativado automaticamente!`
+            : `${stName} autorizada com sucesso (shpat_ permanente salvo)!`,
+          'success'
+        );
+        window.history.replaceState({}, '', '/admin/shopify');
+      } else if (oauthStatus === 'error') {
+        const msg = params.get('message') || 'Falha ao autorizar app na Shopify.';
+        toast(msg, 'error');
+        window.history.replaceState({}, '', '/admin/shopify');
+      }
+    }
     loadStores();
-  }, [loadStores]);
+  }, [loadStores, toast]);
+
+  const callbackUrl = originUrl
+    ? `${originUrl}/api/shopify/callback`
+    : 'https://seu-dominio.com/api/shopify/callback';
 
   const openNewStore = () => {
     setEditingId(null);
     setStoreLabel('');
     setShopDomain('');
     setDefaultCountry('MX');
-    setAuthMode('DEV_DASHBOARD');
+    setAuthMode('OAUTH');
     setClientId('');
     setClientSecret('');
     setAccessToken('');
@@ -71,56 +106,144 @@ export default function AdminShopifyHubPage() {
     setStoreLabel(st.storeLabel);
     setShopDomain(st.shopDomain);
     setDefaultCountry(st.defaultCountry);
-    if (st.accessToken.startsWith('cc:')) {
-      const rest = st.accessToken.slice(3);
-      const sep = rest.indexOf(':');
-      setAuthMode('DEV_DASHBOARD');
-      setClientId(sep > 0 ? rest.slice(0, sep) : '');
-      setClientSecret(sep > 0 ? rest.slice(sep + 1) : '');
+
+    if (st.accessToken === 'CLIENT_CREDENTIALS' || st.accessToken.startsWith('cc:')) {
+      setAuthMode('CLIENT_CREDENTIALS');
+      if (st.accessToken.startsWith('cc:')) {
+        const rest = st.accessToken.slice(3);
+        const sep = rest.indexOf(':');
+        setClientId(st.clientId || (sep > 0 ? rest.slice(0, sep) : ''));
+        setClientSecret(st.clientSecret || (sep > 0 ? rest.slice(sep + 1) : ''));
+      } else {
+        setClientId(st.clientId || '');
+        setClientSecret(st.clientSecret || '');
+      }
+      setAccessToken('');
+    } else if (
+      st.accessToken === 'PENDING_OAUTH' ||
+      st.clientId ||
+      st.accessToken.startsWith('shpat_demo')
+    ) {
+      setAuthMode('OAUTH');
+      setClientId(st.clientId || '');
+      setClientSecret(st.clientSecret || '');
       setAccessToken('');
     } else {
       setAuthMode('LEGACY_TOKEN');
-      setClientId('');
-      setClientSecret('');
+      setClientId(st.clientId || '');
+      setClientSecret(st.clientSecret || '');
       setAccessToken(st.accessToken);
     }
-    setWebhookSecret(st.webhookSecret);
+
+    setWebhookSecret(
+      st.webhookSecret === 'whsec_optional' || st.webhookSecret === st.clientSecret
+        ? ''
+        : st.webhookSecret
+    );
     setDefaultShippingModelId(st.defaultShippingModelId || 'sla-express-24-48');
     setShowForm(true);
   };
 
   const handleSaveStore = async (e: React.FormEvent) => {
     e.preventDefault();
-    const url = editingId
-      ? `/api/admin/shopify/stores/${editingId}`
-      : '/api/admin/shopify/stores';
-    const method = editingId ? 'PATCH' : 'POST';
+    setSavingForm(true);
+    try {
+      const url = editingId
+        ? `/api/admin/shopify/stores/${editingId}`
+        : '/api/admin/shopify/stores';
+      const method = editingId ? 'PATCH' : 'POST';
 
-    const serializedToken =
-      authMode === 'DEV_DASHBOARD'
-        ? `cc:${clientId.trim()}:${clientSecret.trim()}`
-        : accessToken.trim();
+      let tokenToSave = accessToken.trim();
+      if (authMode === 'OAUTH') {
+        tokenToSave = 'PENDING_OAUTH';
+      } else if (authMode === 'CLIENT_CREDENTIALS') {
+        tokenToSave = 'CLIENT_CREDENTIALS';
+      }
 
-    const res = await fetch(url, {
-      method,
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
+      const payload: Record<string, unknown> = {
         storeLabel,
         shopDomain,
         defaultCountry,
-        accessToken: serializedToken,
-        webhookSecret: webhookSecret || (authMode === 'DEV_DASHBOARD' ? clientSecret.trim() : ''),
+        clientId: clientId.trim() || null,
+        clientSecret: clientSecret.trim() || null,
+        webhookSecret: webhookSecret.trim() || clientSecret.trim() || 'whsec_optional',
         defaultShippingModelId
-      })
-    });
-    const data = await res.json();
-    if (!res.ok) {
-      toast(data.error || 'Erro ao salvar loja Shopify.', 'error');
-      return;
+      };
+
+      // When editing an already-authorized OAuth store without changing mode, keep its shpat_ unless re-authorizing
+      if (authMode === 'OAUTH') {
+        const existing = editingId ? stores.find((s) => s.id === editingId) : null;
+        if (
+          existing &&
+          existing.accessToken.startsWith('shpat_') &&
+          !existing.accessToken.startsWith('shpat_demo')
+        ) {
+          payload.accessToken = existing.accessToken;
+        } else {
+          payload.accessToken = 'PENDING_OAUTH';
+        }
+      } else {
+        payload.accessToken = tokenToSave;
+      }
+
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.error || 'Erro ao salvar loja Shopify.', 'error');
+        return;
+      }
+
+      const savedStore: ShopifyStore = data.store;
+
+      // Redirect straight to Shopify OAuth screen if OAuth mode was chosen and store needs authorization
+      if (authMode === 'OAUTH') {
+        const needsOAuth =
+          !savedStore.accessToken.startsWith('shpat_') ||
+          savedStore.accessToken.startsWith('shpat_demo');
+        if (needsOAuth) {
+          toast('Redirecionando para autorização oficial da Shopify...', 'info');
+          window.location.href = `/api/shopify/install?storeId=${encodeURIComponent(savedStore.id)}`;
+          return;
+        }
+      }
+
+      // If Client Credentials mode on HTTPS, also try registering webhook automatically
+      if (authMode === 'CLIENT_CREDENTIALS' && savedStore?.id) {
+        fetch(`/api/admin/shopify/stores/${savedStore.id}/webhooks`, { method: 'POST' })
+          .then(() => loadStores())
+          .catch(() => {});
+      }
+
+      toast(editingId ? 'Loja atualizada!' : 'Loja Shopify salva!', 'success');
+      setShowForm(false);
+      loadStores();
+    } finally {
+      setSavingForm(false);
     }
-    toast(editingId ? 'Loja atualizada!' : 'Loja Shopify conectada!', 'success');
-    setShowForm(false);
-    loadStores();
+  };
+
+  const handleAuthorizeOAuthNow = (st: ShopifyStore) => {
+    window.location.href = `/api/shopify/install?storeId=${encodeURIComponent(st.id)}`;
+  };
+
+  const handleRegisterWebhooks = async (st: ShopifyStore) => {
+    setBusyId(st.id);
+    try {
+      const res = await fetch(`/api/admin/shopify/stores/${st.id}/webhooks`, { method: 'POST' });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        toast(data.message || 'Webhook registrado automaticamente!', 'success');
+        loadStores();
+      } else {
+        toast(data.error || 'Falha ao registrar webhook automático.', 'error');
+      }
+    } finally {
+      setBusyId(null);
+    }
   };
 
   const handleTestStore = async (st: ShopifyStore) => {
@@ -185,6 +308,19 @@ export default function AdminShopifyHubPage() {
     loadStores();
   };
 
+  const getStoreAuthBadge = (st: ShopifyStore) => {
+    if (st.accessToken.startsWith('shpat_demo')) {
+      return { label: 'DEMO', cls: 'bg-amber-100 text-amber-800' };
+    }
+    if (st.accessToken === 'PENDING_OAUTH') {
+      return { label: 'OAUTH PENDENTE', cls: 'bg-amber-100 text-amber-800' };
+    }
+    if (st.accessToken === 'CLIENT_CREDENTIALS' || st.accessToken.startsWith('cc:')) {
+      return { label: 'CLIENT CREDENTIALS', cls: 'bg-blue-100 text-blue-800' };
+    }
+    return { label: 'OAUTH ATIVO (shpat_)', cls: 'bg-emerald-100 text-emerald-800' };
+  };
+
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -194,7 +330,7 @@ export default function AdminShopifyHubPage() {
             Central Multi-Lojas Shopify
           </h1>
           <p className="text-sm text-slate-600 mt-0.5">
-            Conecte suas lojas do Chile, México, Colômbia e Argentina via Custom App privado. Os pedidos caem automaticamente na fila para sua aprovação em 1 clique.
+            Conecte suas lojas via OAuth Oficial 1-Clique (gera token <code className="font-mono text-xs">shpat_</code> permanente e ativa o webhook <code className="font-mono text-xs">orders/paid</code> automaticamente).
           </p>
         </div>
 
@@ -204,11 +340,11 @@ export default function AdminShopifyHubPage() {
             className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 whitespace-nowrap cursor-pointer"
           >
             <HelpCircle className="w-4 h-4 text-blue-600 shrink-0" />
-            {showGuide ? 'Ocultar Tutorial' : 'Como Criar Custom App (2 min)'}
+            {showGuide ? 'Ocultar Checklist Dev Dashboard' : 'Checklist Dev Dashboard (2 min)'}
           </button>
           <button
             onClick={openNewStore}
-            className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm px-4 py-2.5 shadow-sm whitespace-nowrap cursor-pointer"
+            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm px-4 py-2.5 shadow-sm whitespace-nowrap cursor-pointer"
           >
             <Plus className="w-4 h-4 shrink-0" />
             Conectar Loja Shopify
@@ -216,36 +352,85 @@ export default function AdminShopifyHubPage() {
         </div>
       </div>
 
-      {/* Step-by-Step Setup Tutorial */}
+      {/* Step-by-Step Dev Dashboard Checklist */}
       {showGuide && (
         <div className="bg-slate-900 text-white rounded-2xl p-6 space-y-4 border border-slate-800">
           <h2 className="font-bold text-base text-blue-300">
-            Passo a Passo: Conectando cada Loja Shopify sem precisar publicar App
+            Checklist Oficial no Dev Dashboard da Shopify (OAuth + Webhook Automático)
           </h2>
-          <ol className="list-decimal list-inside space-y-2 text-xs sm:text-sm text-slate-200 leading-relaxed">
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-3 space-y-1">
+              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
+                1. URL do App (no Dev Dashboard)
+              </span>
+              <div className="flex items-center justify-between gap-2">
+                <code className="text-xs font-mono text-emerald-300 truncate">
+                  {originUrl || 'https://seu-dominio.com'}
+                </code>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(originUrl || 'https://seu-dominio.com');
+                    toast('URL do App copiada!', 'success');
+                  }}
+                  className="text-xs font-semibold text-blue-300 hover:underline shrink-0 cursor-pointer"
+                >
+                  Copiar
+                </button>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-3 space-y-1">
+              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold block">
+                2. URL de Redirecionamento Permitida (Callback OAuth)
+              </span>
+              <div className="flex items-center justify-between gap-2">
+                <code className="text-xs font-mono text-emerald-300 truncate">{callbackUrl}</code>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await navigator.clipboard.writeText(callbackUrl);
+                    toast('URL de Callback copiada!', 'success');
+                  }}
+                  className="text-xs font-semibold text-blue-300 hover:underline shrink-0 cursor-pointer"
+                >
+                  Copiar
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div className="rounded-xl bg-slate-800/80 border border-slate-700 p-3 space-y-1">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] uppercase tracking-wider text-slate-400 font-bold">
+                3. Escopos da API Admin (separados por vírgula)
+              </span>
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(REQUIRED_SCOPES_TEXT);
+                  toast('Lista de escopos copiada!', 'success');
+                }}
+                className="text-xs font-semibold text-blue-300 hover:underline shrink-0 cursor-pointer"
+              >
+                Copiar Escopos
+              </button>
+            </div>
+            <code className="text-xs font-mono text-slate-200 block break-all">
+              {REQUIRED_SCOPES_TEXT}
+            </code>
+          </div>
+
+          <ol className="list-decimal list-inside space-y-1.5 text-xs sm:text-sm text-slate-200 leading-relaxed">
             <li>
-              Na tela do <strong>Dev Dashboard da Shopify</strong>, clique em <strong>&ldquo;Criar app manualmente&rdquo;</strong> (não precisa rodar CLI no terminal). Dê o nome de <code className="bg-slate-800 px-1.5 py-0.5 rounded text-blue-300">LogiRutas</code>.
+              No Dev Dashboard, desmarque <strong>Embed app in Shopify admin</strong>, cole as URLs e os Escopos acima e clique em <strong>Release</strong>.
             </li>
             <li>
-              Na aba de <strong>Configuração / Versões</strong> do app, marque os escopos da API Admin:{' '}
-              <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">read_orders</code>,{' '}
-              <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">write_orders</code>,{' '}
-              <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">read_products</code>,{' '}
-              <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">read_fulfillments</code>,{' '}
-              <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">write_fulfillments</code>,{' '}
-              <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">
-                read_merchant_managed_fulfillment_orders
-              </code>{' '}
-              e{' '}
-              <code className="bg-slate-800 px-1.5 py-0.5 rounded text-emerald-300">
-                write_merchant_managed_fulfillment_orders
-              </code>.
+              Na aba <strong>Settings</strong> do app no Dev Dashboard, copie o <strong>Client ID</strong> e o <strong>Client Secret</strong>.
             </li>
             <li>
-              Clique em <strong>Liberar versão (Release)</strong> → <strong>Instalar na loja</strong> → vá em <strong>Configurações / Credenciais</strong> do app e copie o <strong>Client ID</strong> e o <strong>Client Secret</strong> para colar abaixo!
-            </li>
-            <li>
-              Para receber pedidos em tempo real, no painel da sua loja vá em <strong>Configurações → Notificações → Webhooks → Criar webhook</strong>, escolha <strong>Pagamento do pedido (orders/paid)</strong> (ou Criação do pedido), formato JSON, e cole a <strong>URL de Webhook exclusiva</strong> exibida no card da loja!
+              Clique em <strong>Conectar Loja Shopify</strong> abaixo, preencha o domínio <code className="bg-slate-800 px-1 rounded">.myshopify.com</code> e clique em <strong>Conectar e Autorizar na Shopify</strong> — o token <code className="bg-slate-800 px-1 rounded">shpat_</code> e o webhook <code className="bg-slate-800 px-1 rounded">orders/paid</code> serão configurados sozinhos!
             </li>
           </ol>
         </div>
@@ -281,11 +466,42 @@ export default function AdminShopifyHubPage() {
       {showForm && (
         <form
           onSubmit={handleSaveStore}
-          className="bg-white rounded-2xl border border-blue-200 p-6 shadow-md space-y-4"
+          className="bg-white rounded-2xl border border-slate-300 p-6 shadow-md space-y-5"
         >
-          <h2 className="font-bold text-base text-slate-900">
-            {editingId ? 'Editar Loja Shopify' : 'Conectar Nova Loja Shopify'}
-          </h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h2 className="font-bold text-base text-slate-900">
+              {editingId ? 'Editar Loja Shopify' : 'Conectar Nova Loja Shopify'}
+            </h2>
+            {envCredentialsConfigured && (
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                SHOPIFY_CLIENT_ID / SECRET globais ativos no .env
+              </span>
+            )}
+          </div>
+
+          {/* Callback URL Quick Copy Box */}
+          {authMode === 'OAUTH' && (
+            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold text-slate-700 block">
+                  URL de redirecionamento permitida para cadastrar no Dev Dashboard:
+                </span>
+                <code className="text-xs font-mono text-blue-700 break-all">{callbackUrl}</code>
+              </div>
+              <button
+                type="button"
+                onClick={async () => {
+                  await navigator.clipboard.writeText(callbackUrl);
+                  toast('URL de Callback copiada!', 'success');
+                }}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-white border border-slate-200 hover:bg-slate-100 px-3 py-1.5 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
+              >
+                <Copy className="w-3.5 h-3.5" />
+                Copiar Callback
+              </button>
+            </div>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div>
@@ -297,7 +513,7 @@ export default function AdminShopifyHubPage() {
                 value={storeLabel}
                 onChange={(e) => setStoreLabel(e.target.value)}
                 required
-                placeholder="Ex: Loja Colômbia Oficial"
+                placeholder="Ex: Mochidad Oficial"
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm"
               />
             </div>
@@ -311,7 +527,7 @@ export default function AdminShopifyHubPage() {
                 value={shopDomain}
                 onChange={(e) => setShopDomain(e.target.value)}
                 required
-                placeholder="sualoja-co.myshopify.com"
+                placeholder="mochidad.myshopify.com"
                 className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
               />
             </div>
@@ -334,64 +550,80 @@ export default function AdminShopifyHubPage() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 pt-1">
-            <span className="text-xs font-semibold text-slate-600">Método de autenticação:</span>
-            <button
-              type="button"
-              onClick={() => setAuthMode('DEV_DASHBOARD')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                authMode === 'DEV_DASHBOARD'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              Dev Dashboard Shopify (Client ID + Secret)
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuthMode('LEGACY_TOKEN')}
-              className={`px-3 py-1.5 rounded-lg text-xs font-semibold border cursor-pointer ${
-                authMode === 'LEGACY_TOKEN'
-                  ? 'bg-slate-900 text-white border-slate-900'
-                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
-              }`}
-            >
-              Token Estático Legado (shpat_...)
-            </button>
+          {/* Auth Mode Tabs */}
+          <div className="space-y-2">
+            <span className="block text-xs font-semibold text-slate-600">
+              Modo de Conexão com a Shopify:
+            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setAuthMode('OAUTH')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                  authMode === 'OAUTH'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                OAuth Oficial + Webhook Auto (Recomendado)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMode('CLIENT_CREDENTIALS')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                  authMode === 'CLIENT_CREDENTIALS'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Client Credentials Direto (Mesma Organização)
+              </button>
+              <button
+                type="button"
+                onClick={() => setAuthMode('LEGACY_TOKEN')}
+                className={`px-3.5 py-2 rounded-xl text-xs font-semibold border cursor-pointer transition-colors ${
+                  authMode === 'LEGACY_TOKEN'
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                Token Manual (shpat_...)
+              </button>
+            </div>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-            {authMode === 'DEV_DASHBOARD' ? (
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {authMode !== 'LEGACY_TOKEN' ? (
               <>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Client ID (Dev Dashboard) *
+                    Client ID {envCredentialsConfigured ? '(Opcional — usa .env)' : '*'}
                   </label>
                   <input
                     type="text"
                     value={clientId}
                     onChange={(e) => setClientId(e.target.value)}
-                    required
-                    placeholder="Cole o Client ID do app"
+                    required={!envCredentialsConfigured && !editingId}
+                    placeholder="Client ID do Dev Dashboard"
                     className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
                   />
                 </div>
                 <div>
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Client Secret (shpss_...) *
+                    Client Secret {envCredentialsConfigured ? '(Opcional — usa .env)' : '*'}
                   </label>
                   <input
                     type="password"
                     value={clientSecret}
                     onChange={(e) => setClientSecret(e.target.value)}
-                    required
-                    placeholder="Cole o Client Secret"
+                    required={!envCredentialsConfigured && !editingId}
+                    placeholder="shpss_xxxxxxxxxxxxxxxx"
                     className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
                   />
                 </div>
               </>
             ) : (
-              <div>
+              <div className="sm:col-span-2">
                 <label className="block text-xs font-semibold text-slate-700 mb-1">
                   Admin API Access Token (shpat_...) *
                 </label>
@@ -408,20 +640,7 @@ export default function AdminShopifyHubPage() {
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Webhook Secret (Opcional — se vazio usa o Client Secret)
-              </label>
-              <input
-                type="text"
-                value={webhookSecret}
-                onChange={(e) => setWebhookSecret(e.target.value)}
-                placeholder="Assinatura HMAC dos Webhooks"
-                className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Modelo de Frete Padrão (Fallback)
+                Modelo de Frete Padrão
               </label>
               <select
                 value={defaultShippingModelId}
@@ -435,21 +654,42 @@ export default function AdminShopifyHubPage() {
                 ))}
               </select>
             </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Webhook Secret (Opcional)
+              </label>
+              <input
+                type="text"
+                value={webhookSecret}
+                onChange={(e) => setWebhookSecret(e.target.value)}
+                placeholder="Automático via Client Secret"
+                className="w-full rounded-xl border border-slate-200 px-3.5 py-2 text-sm font-mono"
+              />
+            </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2">
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
             <button
               type="button"
               onClick={() => setShowForm(false)}
-              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600"
+              className="rounded-xl border border-slate-200 px-4 py-2 text-xs font-semibold text-slate-600 cursor-pointer"
             >
               Cancelar
             </button>
             <button
               type="submit"
-              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-5 py-2.5 cursor-pointer"
+              disabled={savingForm}
+              className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-5 py-2.5 cursor-pointer disabled:opacity-50"
             >
-              Salvar Loja Shopify
+              {authMode === 'OAUTH' && !editingId ? (
+                <>
+                  <ExternalLink className="w-3.5 h-3.5" />
+                  Conectar e Autorizar na Shopify
+                </>
+              ) : (
+                'Salvar Loja Shopify'
+              )}
             </button>
           </div>
         </form>
@@ -459,11 +699,13 @@ export default function AdminShopifyHubPage() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         {stores.map((st) => {
           const c = COUNTRIES[st.defaultCountry] || COUNTRIES.MX;
-          const webhookUrl =
-            typeof window !== 'undefined'
-              ? `${window.location.origin}/api/webhooks/shopify/${st.id}`
-              : `/api/webhooks/shopify/${st.id}`;
-          const isDemo = st.accessToken.startsWith('shpat_demo');
+          const webhookUrl = originUrl
+            ? `${originUrl}/api/webhooks/shopify/${st.id}`
+            : `/api/webhooks/shopify/${st.id}`;
+          const badge = getStoreAuthBadge(st);
+          const isDemoOrPending =
+            st.accessToken.startsWith('shpat_demo') || st.accessToken === 'PENDING_OAUTH';
+          const canRunOAuth = Boolean(st.clientId || envCredentialsConfigured);
 
           return (
             <div
@@ -476,17 +718,18 @@ export default function AdminShopifyHubPage() {
                     {c.code}
                   </div>
                   <div>
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5">
                       <h3 className="font-bold text-base text-slate-900">{st.storeLabel}</h3>
                       <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                          isDemo
-                            ? 'bg-amber-100 text-amber-800'
-                            : 'bg-emerald-100 text-emerald-800'
-                        }`}
+                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${badge.cls}`}
                       >
-                        {isDemo ? 'DEMO' : 'PRODUÇÃO'}
+                        {badge.label}
                       </span>
+                      {st.webhooksRegistered && (
+                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          WEBHOOK AUTO
+                        </span>
+                      )}
                     </div>
                     <p className="text-xs font-mono text-slate-500">{st.shopDomain}</p>
                   </div>
@@ -496,7 +739,7 @@ export default function AdminShopifyHubPage() {
                   <button
                     onClick={() => openEditStore(st)}
                     className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
-                    title="Configurar token e loja"
+                    title="Configurar credenciais e loja"
                   >
                     <Edit3 className="w-4 h-4" />
                   </button>
@@ -512,9 +755,22 @@ export default function AdminShopifyHubPage() {
 
               {/* Webhook Endpoint Box */}
               <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-1">
-                <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
-                  URL de Webhook desta Loja (orders/paid ou orders/create)
-                </span>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                    Endpoint de Webhook (orders/paid)
+                  </span>
+                  {!isDemoOrPending && !st.webhooksRegistered && (
+                    <button
+                      type="button"
+                      onClick={() => handleRegisterWebhooks(st)}
+                      disabled={busyId === st.id}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                    >
+                      <Webhook className="w-3 h-3" />
+                      Registrar Webhook Automaticamente
+                    </button>
+                  )}
+                </div>
                 <div className="flex items-center gap-2">
                   <code className="text-xs font-mono text-slate-700 truncate flex-1">
                     {webhookUrl}
@@ -537,7 +793,18 @@ export default function AdminShopifyHubPage() {
                   Último sync: {st.lastSyncAt ? formatDateTimePt(st.lastSyncAt) : 'Nunca'}
                 </span>
 
-                <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {(st.accessToken === 'PENDING_OAUTH' ||
+                    (st.accessToken.startsWith('shpat_demo') && canRunOAuth)) && (
+                    <button
+                      onClick={() => handleAuthorizeOAuthNow(st)}
+                      className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Autorizar na Shopify
+                    </button>
+                  )}
+
                   <button
                     onClick={() => handleTestStore(st)}
                     disabled={busyId === st.id}
@@ -546,6 +813,7 @@ export default function AdminShopifyHubPage() {
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
                     Testar Conexão
                   </button>
+
                   <button
                     onClick={() => handleSyncOrders(st)}
                     disabled={busyId === st.id}

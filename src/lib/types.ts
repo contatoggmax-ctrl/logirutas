@@ -86,7 +86,10 @@ export interface ShopifyStore {
   shopDomain: string;
   defaultCountry: CountryCode;
   accessToken: string;
+  clientId: string | null;
+  clientSecret: string | null;
   webhookSecret: string;
+  webhooksRegistered: boolean;
   apiVersion: string;
   defaultShippingModelId: string | null;
   rateMappings: RateMappingRule[];

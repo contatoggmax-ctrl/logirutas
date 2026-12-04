@@ -1,5 +1,9 @@
 import crypto from 'node:crypto';
+import { getDb } from '@/lib/db';
 import { ShopifyStore } from '@/lib/types';
+
+export const SHOPIFY_OAUTH_SCOPES =
+  'read_orders,write_orders,read_products,read_fulfillments,write_fulfillments,read_merchant_managed_fulfillment_orders,write_merchant_managed_fulfillment_orders';
 
 declare global {
   // eslint-disable-next-line no-var
@@ -21,9 +25,18 @@ export function cleanShopDomain(domain: string): string {
     .replace(/\/.*$/, '');
 }
 
+export function isValidShopifyDomain(domain: string): boolean {
+  const clean = cleanShopDomain(domain);
+  return /^[a-z0-9][a-z0-9-]*\.myshopify\.com$/.test(clean);
+}
+
 export function isDemoToken(token: string): boolean {
   const t = token.trim();
   return !t || t.startsWith('shpat_demo') || t === 'demo';
+}
+
+export function isPendingOAuthToken(token: string): boolean {
+  return token.trim() === 'PENDING_OAUTH';
 }
 
 export function parseClientCredentials(rawToken: string): {
@@ -41,13 +54,48 @@ export function parseClientCredentials(rawToken: string): {
   };
 }
 
+export function resolveAppCredentials(
+  store?: Partial<ShopifyStore> | null
+): { clientId: string; clientSecret: string } | null {
+  if (store?.clientId?.trim() && store?.clientSecret?.trim()) {
+    return {
+      clientId: store.clientId.trim(),
+      clientSecret: store.clientSecret.trim()
+    };
+  }
+  if (store?.accessToken) {
+    const parsed = parseClientCredentials(store.accessToken);
+    if (parsed?.clientId && parsed?.clientSecret) {
+      return parsed;
+    }
+  }
+  const envId = process.env.SHOPIFY_CLIENT_ID?.trim();
+  const envSecret = process.env.SHOPIFY_CLIENT_SECRET?.trim();
+  if (envId && envSecret) {
+    return { clientId: envId, clientSecret: envSecret };
+  }
+  return null;
+}
+
 export async function resolveShopifyAccessToken(
   store: ShopifyStore,
   forceRefresh = false
 ): Promise<string> {
-  const creds = parseClientCredentials(store.accessToken);
+  const raw = store.accessToken.trim();
+  if (isPendingOAuthToken(raw)) {
+    throw new Error(
+      'Autorização OAuth ainda não concluída. Clique em "Autorizar na Shopify" no card da loja.'
+    );
+  }
+
+  const usesClientCredentials = raw === 'CLIENT_CREDENTIALS' || Boolean(parseClientCredentials(raw));
+  if (!usesClientCredentials) {
+    return raw;
+  }
+
+  const creds = resolveAppCredentials(store);
   if (!creds) {
-    return store.accessToken.trim();
+    throw new Error('Client ID e Client Secret não configurados para esta loja.');
   }
 
   const cache = getTokenCache();
@@ -89,33 +137,109 @@ export async function resolveShopifyAccessToken(
   return data.access_token;
 }
 
-export function verifyShopifyWebhookHmac(
-  rawBody: string,
-  hmacHeader: string | null,
-  webhookSecret: string,
-  fallbackClientSecret?: string
+export function verifyShopifyOAuthQueryHmac(
+  searchParams: URLSearchParams,
+  clientSecret: string
 ): boolean {
-  const effectiveSecret =
-    webhookSecret && webhookSecret !== 'whsec_optional'
-      ? webhookSecret.trim()
-      : fallbackClientSecret?.trim() || '';
+  const hmac = searchParams.get('hmac');
+  if (!hmac || !clientSecret.trim()) return false;
 
-  if (!effectiveSecret || effectiveSecret.startsWith('whsec_demo')) {
-    return true;
-  }
-  if (!hmacHeader) return false;
+  const entries: [string, string][] = [];
+  searchParams.forEach((value, key) => {
+    if (key !== 'hmac' && key !== 'signature') {
+      entries.push([key, value]);
+    }
+  });
+  entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const message = entries.map(([k, v]) => `${k}=${v}`).join('&');
+
   try {
     const generated = crypto
-      .createHmac('sha256', effectiveSecret)
-      .update(rawBody, 'utf8')
-      .digest('base64');
+      .createHmac('sha256', clientSecret.trim())
+      .update(message, 'utf8')
+      .digest('hex');
     const a = Buffer.from(generated, 'utf8');
-    const b = Buffer.from(hmacHeader.trim(), 'utf8');
+    const b = Buffer.from(hmac.trim().toLowerCase(), 'utf8');
     if (a.length !== b.length) return false;
     return crypto.timingSafeEqual(a, b);
   } catch {
     return false;
   }
+}
+
+export async function exchangeShopifyOAuthCode(
+  shopDomain: string,
+  clientId: string,
+  clientSecret: string,
+  code: string
+): Promise<{ accessToken: string; scope: string }> {
+  const domain = cleanShopDomain(shopDomain);
+  const res = await fetch(`https://${domain}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json'
+    },
+    body: JSON.stringify({
+      client_id: clientId.trim(),
+      client_secret: clientSecret.trim(),
+      code: code.trim()
+    })
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Falha ao trocar código OAuth pelo shpat_ (${res.status}): ${errText.slice(0, 240) || res.statusText}`
+    );
+  }
+
+  const data = (await res.json()) as { access_token?: string; scope?: string };
+  if (!data.access_token) {
+    throw new Error('A Shopify não retornou access_token (shpat_) no callback OAuth.');
+  }
+
+  return {
+    accessToken: data.access_token,
+    scope: data.scope || ''
+  };
+}
+
+export function verifyShopifyWebhookHmac(
+  rawBody: string,
+  hmacHeader: string | null,
+  webhookSecret: string,
+  extraSecrets: (string | null | undefined)[] = []
+): boolean {
+  const candidates = Array.from(
+    new Set(
+      [webhookSecret, ...extraSecrets, process.env.SHOPIFY_CLIENT_SECRET]
+        .map((s) => (s || '').trim())
+        .filter((s) => s && s !== 'whsec_optional' && !s.startsWith('whsec_demo'))
+    )
+  );
+
+  if (candidates.length === 0) {
+    return true;
+  }
+  if (!hmacHeader) return false;
+
+  const receivedBuf = Buffer.from(hmacHeader.trim(), 'utf8');
+  for (const secret of candidates) {
+    try {
+      const generated = crypto
+        .createHmac('sha256', secret)
+        .update(rawBody, 'utf8')
+        .digest('base64');
+      const genBuf = Buffer.from(generated, 'utf8');
+      if (genBuf.length === receivedBuf.length && crypto.timingSafeEqual(genBuf, receivedBuf)) {
+        return true;
+      }
+    } catch {
+      // Try next candidate secret
+    }
+  }
+  return false;
 }
 
 export async function shopifyAdminFetch<T = unknown>(
@@ -137,8 +261,10 @@ export async function shopifyAdminFetch<T = unknown>(
     }
   });
 
-  // If short-lived Dev Dashboard token expired/revoked early, refresh once
-  if (response.status === 401 && parseClientCredentials(store.accessToken)) {
+  if (
+    response.status === 401 &&
+    (store.accessToken === 'CLIENT_CREDENTIALS' || Boolean(parseClientCredentials(store.accessToken)))
+  ) {
     token = await resolveShopifyAccessToken(store, true);
     response = await fetch(url, {
       ...init,
@@ -158,6 +284,79 @@ export async function shopifyAdminFetch<T = unknown>(
   return (await response.json()) as T;
 }
 
+export async function registerShopifyOrderWebhooks(
+  store: ShopifyStore,
+  publicBaseUrl: string
+): Promise<{
+  ok: boolean;
+  webhookUrl: string;
+  registered: string[];
+  existing: string[];
+  warning?: string;
+}> {
+  const cleanBase = publicBaseUrl.trim().replace(/\/$/, '');
+  const webhookUrl = `${cleanBase}/api/webhooks/shopify/${store.id}`;
+
+  if (
+    !cleanBase.startsWith('https://') ||
+    cleanBase.includes('localhost') ||
+    cleanBase.includes('127.0.0.1')
+  ) {
+    return {
+      ok: false,
+      webhookUrl,
+      registered: [],
+      existing: [],
+      warning:
+        'A Shopify exige URL pública com HTTPS (ex.: domínio na Vercel) para registrar webhooks automaticamente.'
+    };
+  }
+
+  const listData = await shopifyAdminFetch<{
+    webhooks?: { id: number; topic: string; address: string }[];
+  }>(store, '/webhooks.json');
+
+  const currentHooks = listData.webhooks || [];
+  const topicsToEnsure = ['orders/paid'];
+  const registered: string[] = [];
+  const existing: string[] = [];
+
+  for (const topic of topicsToEnsure) {
+    const alreadyExists = currentHooks.some(
+      (w) => w.topic === topic && w.address.replace(/\/$/, '') === webhookUrl
+    );
+    if (alreadyExists) {
+      existing.push(topic);
+      continue;
+    }
+
+    await shopifyAdminFetch(store, '/webhooks.json', {
+      method: 'POST',
+      body: JSON.stringify({
+        webhook: {
+          topic,
+          address: webhookUrl,
+          format: 'json'
+        }
+      })
+    });
+    registered.push(topic);
+  }
+
+  const db = await getDb();
+  await db.execute({
+    sql: 'UPDATE shopify_stores SET webhooks_registered = 1 WHERE id = ?',
+    args: [store.id]
+  });
+
+  return {
+    ok: true,
+    webhookUrl,
+    registered,
+    existing
+  };
+}
+
 export async function testShopifyConnection(
   store: ShopifyStore
 ): Promise<{ ok: boolean; mode: 'LIVE' | 'DEMO'; shopName: string; message: string }> {
@@ -167,7 +366,7 @@ export async function testShopifyConnection(
       mode: 'DEMO',
       shopName: store.storeLabel,
       message:
-        'Loja em Modo Demonstração (token de exemplo). Para conectar em produção, cole o Client ID + Client Secret do Dev Dashboard da Shopify (ou shpat_...).'
+        'Loja em Modo Demonstração. Para produção, clique em "Autorizar na Shopify" (OAuth) no card da loja.'
     };
   }
 
@@ -188,7 +387,7 @@ export async function fetchShopifyProductPrimaryImage(
   store: ShopifyStore,
   shopifyProductId: string | number
 ): Promise<string | null> {
-  if (isDemoToken(store.accessToken)) return null;
+  if (isDemoToken(store.accessToken) || isPendingOAuthToken(store.accessToken)) return null;
   try {
     const data = await shopifyAdminFetch<{ product?: { image?: { src?: string } } }>(
       store,
