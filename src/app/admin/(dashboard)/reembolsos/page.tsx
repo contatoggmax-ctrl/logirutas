@@ -17,6 +17,7 @@ import { COUNTRIES } from '@/lib/constants/countries';
 import { COUNTRY_REFUND_CONFIGS, getFieldLabelPt } from '@/lib/constants/refund-forms';
 import { formatDateTimePt } from '@/lib/utils/dates';
 import { useToast } from '@/components/ui/ToastProvider';
+import { useAdminStore } from '@/components/admin/AdminStoreContext';
 
 const SECURITY_REASON_PRESETS_ES = [
   {
@@ -71,6 +72,7 @@ function RefundStatusPill({ status }: { status: RefundStatus }) {
 
 export default function AdminReembolsosPage() {
   const { toast } = useToast();
+  const { selectedStoreId, loadingStores, syncVersion } = useAdminStore();
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [counts, setCounts] = useState({
     total: 0,
@@ -87,9 +89,14 @@ export default function AdminReembolsosPage() {
   const [noteByShipment, setNoteByShipment] = useState<Record<string, string>>({});
 
   const loadRefunds = useCallback(async () => {
+    if (loadingStores) return;
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/refunds');
+      const params = new URLSearchParams();
+      if (selectedStoreId && selectedStoreId !== 'ALL') {
+        params.set('shopifyStoreId', selectedStoreId);
+      }
+      const res = await fetch(`/api/admin/refunds?${params.toString()}`);
       const data = await res.json();
       if (res.ok) {
         const list: Shipment[] = data.shipments || [];
@@ -102,11 +109,11 @@ export default function AdminReembolsosPage() {
     } finally {
       setLoading(false);
     }
-  }, [expandedId]);
+  }, [expandedId, loadingStores, selectedStoreId]);
 
   useEffect(() => {
     loadRefunds();
-  }, [loadRefunds]);
+  }, [loadRefunds, syncVersion]);
 
   const handleDecision = async (
     shipmentId: string,

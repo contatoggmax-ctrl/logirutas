@@ -18,6 +18,7 @@ import { COUNTRIES, COUNTRY_LIST } from '@/lib/constants/countries';
 import { renderCustomerMessageEs } from '@/lib/utils/privacy';
 import { calculateEstimatedDelivery, formatDateTimePt } from '@/lib/utils/dates';
 import { useToast } from '@/components/ui/ToastProvider';
+import { useAdminStore } from '@/components/admin/AdminStoreContext';
 
 interface OrderItemDraft {
   productId: string;
@@ -27,6 +28,7 @@ interface OrderItemDraft {
 
 export default function NovoRastreioPage() {
   const { toast } = useToast();
+  const { selectedStoreId, selectedStore, loadingStores } = useAdminStore();
   const [products, setProducts] = useState<Product[]>([]);
   const [shippingModels, setShippingModels] = useState<ShippingModel[]>([]);
   const [loadingInit, setLoadingInit] = useState(true);
@@ -68,18 +70,31 @@ export default function NovoRastreioPage() {
   };
 
   useEffect(() => {
+    if (loadingStores) return;
     (async () => {
       try {
+        const initCountry: CountryCode = selectedStore?.defaultCountry || 'MX';
+        setCountryCode(initCountry);
+        const prodQuery =
+          selectedStoreId && selectedStoreId !== 'ALL'
+            ? `/api/admin/products?active=1&shopifyStoreId=${encodeURIComponent(selectedStoreId)}`
+            : '/api/admin/products?active=1';
+
         const [prodRes, smRes, codeRes] = await Promise.all([
-          fetch('/api/admin/products?active=1'),
+          fetch(prodQuery),
           fetch('/api/admin/shipping-models'),
-          fetch('/api/admin/shipments/generate-code?country=MX')
+          fetch(`/api/admin/shipments/generate-code?country=${initCountry}`)
         ]);
         const prodData = await prodRes.json();
         const smData = await smRes.json();
         const codeData = await codeRes.json();
 
-        const loadedProds: Product[] = prodData.products || [];
+        let loadedProds: Product[] = prodData.products || [];
+        if (loadedProds.length === 0 && selectedStoreId !== 'ALL') {
+          const fallbackRes = await fetch('/api/admin/products?active=1');
+          const fallbackData = await fallbackRes.json();
+          loadedProds = fallbackData.products || [];
+        }
         setProducts(loadedProds);
         const activeSms: ShippingModel[] = (smData.models || []).filter(
           (m: ShippingModel) => m.isActive
@@ -104,7 +119,7 @@ export default function NovoRastreioPage() {
         setLoadingInit(false);
       }
     })();
-  }, []);
+  }, [loadingStores, selectedStore, selectedStoreId]);
 
   const handleCountrySelect = (newCountry: CountryCode) => {
     setCountryCode(newCountry);

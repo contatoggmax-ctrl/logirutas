@@ -212,12 +212,18 @@ export async function importShopifyOrderPayload(
 
     if (shopifyProdId) {
       const foundProd = await db.execute({
-        sql: `SELECT id, image_url FROM products WHERE shopify_product_id = ? LIMIT 1`,
+        sql: `SELECT id, image_url, shopify_store_id FROM products WHERE shopify_product_id = ? LIMIT 1`,
         args: [shopifyProdId]
       });
       if (foundProd.rows.length > 0) {
         productId = String(foundProd.rows[0].id);
         imageUrl = imageUrl || (foundProd.rows[0].image_url ? String(foundProd.rows[0].image_url) : null);
+        if (!foundProd.rows[0].shopify_store_id) {
+          await db.execute({
+            sql: `UPDATE products SET shopify_store_id = ?, image_url = COALESCE(?, image_url) WHERE id = ?`,
+            args: [store.id, imageUrl, productId]
+          });
+        }
       } else {
         if (!imageUrl) {
           if (imageCache && imageCache.has(shopifyProdId)) {
@@ -230,11 +236,12 @@ export async function importShopifyOrderPayload(
         productId = crypto.randomUUID();
         await db.execute({
           sql: `INSERT INTO products (
-            id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
+            id, shopify_store_id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
             variants_json, is_active, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
           args: [
             productId,
+            store.id,
             shopifyProdId,
             prodTitle,
             `[Shopify] ${prodTitle}`,
@@ -553,27 +560,214 @@ export async function syncRecentOrdersFromShopify(
   };
 }
 
+export async function syncProductsCatalogFromShopify(
+  storeId: string
+): Promise<{ imported: number; updated: number; totalFound: number; mode: 'LIVE' | 'DEMO' }> {
+  const store = await getShopifyStoreById(storeId);
+  if (!store) throw new Error('Loja Shopify não encontrada.');
+
+  const db = await getDb();
+  const nowIso = new Date().toISOString();
+
+  if (isDemoToken(store.accessToken)) {
+    return { imported: 0, updated: 0, totalFound: 0, mode: 'DEMO' };
+  }
+
+  interface CatalogItem {
+    shopifyProductId: string;
+    title: string;
+    sku: string | null;
+    imageUrl: string | null;
+    variants: string[];
+  }
+
+  const catalogItems: CatalogItem[] = [];
+
+  try {
+    const gqlRes = await shopifyAdminFetch<{
+      data?: {
+        products?: {
+          nodes?: Array<{
+            legacyResourceId: string;
+            title: string;
+            featuredMedia?: { preview?: { image?: { url?: string | null } | null } | null } | null;
+            variants?: {
+              nodes?: Array<{ title?: string | null; sku?: string | null }>;
+            };
+          }>;
+        };
+      };
+    }>(store, '/graphql.json', {
+      method: 'POST',
+      body: JSON.stringify({
+        query: `
+          query StoreProducts {
+            products(first: 150, query: "status:active", sortKey: UPDATED_AT, reverse: true) {
+              nodes {
+                legacyResourceId
+                title
+                featuredMedia {
+                  preview {
+                    image {
+                      url
+                    }
+                  }
+                }
+                variants(first: 20) {
+                  nodes {
+                    title
+                    sku
+                  }
+                }
+              }
+            }
+          }
+        `
+      })
+    });
+
+    for (const p of gqlRes.data?.products?.nodes || []) {
+      const vars = (p.variants?.nodes || [])
+        .map((v) => v.title || '')
+        .filter((t) => t && t !== 'Default Title');
+      const firstSku = p.variants?.nodes?.find((v) => v.sku)?.sku || null;
+      catalogItems.push({
+        shopifyProductId: String(p.legacyResourceId),
+        title: p.title,
+        sku: firstSku,
+        imageUrl: p.featuredMedia?.preview?.image?.url || null,
+        variants: vars
+      });
+    }
+  } catch {
+    // Fallback to REST /products.json
+  }
+
+  if (catalogItems.length === 0) {
+    const restRes = await shopifyAdminFetch<{
+      products?: Array<{
+        id: number | string;
+        title: string;
+        image?: { src?: string | null } | null;
+        variants?: Array<{ title?: string | null; sku?: string | null }>;
+      }>;
+    }>(store, '/products.json?status=active&limit=250');
+
+    for (const p of restRes.products || []) {
+      const vars = (p.variants || [])
+        .map((v) => v.title || '')
+        .filter((t) => t && t !== 'Default Title');
+      const firstSku = p.variants?.find((v) => v.sku)?.sku || null;
+      catalogItems.push({
+        shopifyProductId: String(p.id),
+        title: p.title,
+        sku: firstSku,
+        imageUrl: p.image?.src || null,
+        variants: vars
+      });
+    }
+  }
+
+  let imported = 0;
+  let updated = 0;
+
+  for (const item of catalogItems) {
+    const existing = await db.execute({
+      sql: 'SELECT id FROM products WHERE shopify_product_id = ? LIMIT 1',
+      args: [item.shopifyProductId]
+    });
+
+    if (existing.rows.length > 0) {
+      await db.execute({
+        sql: `UPDATE products
+              SET shopify_store_id = ?,
+                  name_es = ?,
+                  sku = COALESCE(?, sku),
+                  image_url = COALESCE(?, image_url),
+                  variants_json = ?,
+                  is_active = 1,
+                  updated_at = ?
+              WHERE id = ?`,
+        args: [
+          store.id,
+          item.title,
+          item.sku,
+          item.imageUrl,
+          JSON.stringify(item.variants),
+          nowIso,
+          String(existing.rows[0].id)
+        ]
+      });
+      updated++;
+    } else {
+      await db.execute({
+        sql: `INSERT INTO products (
+          id, shopify_store_id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
+          variants_json, is_active, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+        args: [
+          crypto.randomUUID(),
+          store.id,
+          item.shopifyProductId,
+          item.title,
+          `[${store.storeLabel}] ${item.title}`,
+          item.sku,
+          item.imageUrl,
+          JSON.stringify(item.variants),
+          nowIso,
+          nowIso
+        ]
+      });
+      imported++;
+    }
+  }
+
+  return { imported, updated, totalFound: catalogItems.length, mode: 'LIVE' };
+}
+
 /**
  * Semi-Automatic Approval:
  * Pushes tracking_number + tracking_url (/track/{code}) to Shopify's Fulfillment Orders API
- * (so Shopify triggers its native Shipping Confirmation email to the buyer) and starts
+ * (via GraphQL fulfillmentCreate + automatic ON_HOLD release + REST fallback) and starts
  * the Hybrid Auto-Progression schedule.
  */
 export async function approveAndPushFulfillmentToShopify(
   shipmentId: string,
-  originBaseUrl: string
+  originBaseUrl: string,
+  forceLocalOnly = false
 ): Promise<{ ok: boolean; mode: 'LIVE' | 'DEMO' | 'MANUAL'; trackingUrl: string; scheduledSteps: number }> {
   const db = await getDb();
   const shipment = await getShipmentById(shipmentId);
   if (!shipment) throw new Error('Rastreio não encontrado.');
 
   const settings = await getPortalSettings();
-  const cleanBase = (settings.publicBaseUrl || originBaseUrl || 'http://localhost:3000').replace(/\/$/, '');
-  const trackingUrl = `${cleanBase}/track/${shipment.trackingCode}`;
+  const configuredBase = (settings.publicBaseUrl || '').trim().replace(/\/$/, '');
+  const cleanOrigin = (originBaseUrl || '').trim().replace(/\/$/, '');
+  const effectiveBase =
+    configuredBase === 'https://logirutas.com' && cleanOrigin.includes('.vercel.app')
+      ? cleanOrigin
+      : configuredBase || cleanOrigin || 'http://localhost:3000';
+
+  const trackingUrl = `${effectiveBase}/track/${shipment.trackingCode}`;
   const nowIso = new Date().toISOString();
 
-  if (!shipment.shopifyStoreId || !shipment.shopifyOrderId) {
+  if (forceLocalOnly || !shipment.shopifyStoreId || !shipment.shopifyOrderId) {
+    await db.execute({
+      sql: `UPDATE shipments
+            SET shopify_sync_status = 'SYNCED',
+                shopify_sync_error = NULL,
+                shopify_fulfillment_id = COALESCE(shopify_fulfillment_id, ?),
+                updated_at = ?
+            WHERE id = ?`,
+      args: [`local_${Date.now()}`, nowIso, shipment.id]
+    });
     const scheduledSteps = await scheduleHybridAutoEvents(shipment.id, nowIso);
+    await sendShipmentUpdateEmail({
+      shipmentId: shipment.id,
+      statusCode: shipment.currentStatus,
+      isInitialCreate: true,
+      fallbackOrigin: effectiveBase
+    }).catch(() => {});
     return { ok: true, mode: 'MANUAL', trackingUrl, scheduledSteps };
   }
 
@@ -594,39 +788,167 @@ export async function approveAndPushFulfillmentToShopify(
   }
 
   try {
-    // 1. Fetch open fulfillment_orders for this Shopify order (modern Shopify API requirement)
-    const foData = await shopifyAdminFetch<{
-      fulfillment_orders: { id: number; status: string }[];
-    }>(store, `/orders/${shipment.shopifyOrderId}/fulfillment_orders.json`);
+    let fulfillmentId = '';
+    const gqlOrderGid = String(shipment.shopifyOrderId).startsWith('gid://')
+      ? String(shipment.shopifyOrderId)
+      : `gid://shopify/Order/${shipment.shopifyOrderId}`;
 
-    const openFos = (foData.fulfillment_orders || []).filter(
-      (fo) => fo.status === 'open' || fo.status === 'in_progress'
-    );
+    // 1. Primary modern GraphQL FulfillmentOrders + ON_HOLD release + per-location fulfillmentCreate
+    try {
+      const foQueryRes = await shopifyAdminFetch<{
+        data?: {
+          order?: {
+            displayFulfillmentStatus?: string;
+            fulfillmentOrders?: {
+              nodes?: Array<{ id: string; status: string }>;
+            };
+          } | null;
+        };
+      }>(store, '/graphql.json', {
+        method: 'POST',
+        body: JSON.stringify({
+          query: `
+            query GetOrderFulfillmentOrders($id: ID!) {
+              order(id: $id) {
+                displayFulfillmentStatus
+                fulfillmentOrders(first: 15) {
+                  nodes {
+                    id
+                    status
+                  }
+                }
+              }
+            }
+          `,
+          variables: { id: gqlOrderGid }
+        })
+      });
 
-    let fulfillmentId = `already_fulfilled_${Date.now()}`;
+      const foNodes = foQueryRes.data?.order?.fulfillmentOrders?.nodes || [];
 
-    if (openFos.length > 0) {
-      const createRes = await shopifyAdminFetch<{ fulfillment: { id: number } }>(
-        store,
-        '/fulfillments.json',
-        {
+      for (const fo of foNodes) {
+        const st = (fo.status || '').toUpperCase();
+        if (st === 'ON_HOLD') {
+          await shopifyAdminFetch(store, '/graphql.json', {
+            method: 'POST',
+            body: JSON.stringify({
+              query: `
+                mutation ReleaseHold($id: ID!) {
+                  fulfillmentOrderReleaseHold(id: $id) {
+                    fulfillmentOrder { id status }
+                  }
+                }
+              `,
+              variables: { id: fo.id }
+            })
+          }).catch(() => {});
+        }
+      }
+
+      const fulfillable = foNodes.filter((fo) => {
+        const st = (fo.status || '').toUpperCase();
+        return st === 'OPEN' || st === 'IN_PROGRESS' || st === 'ON_HOLD' || st === 'SCHEDULED';
+      });
+
+      if (
+        fulfillable.length === 0 &&
+        foQueryRes.data?.order?.displayFulfillmentStatus === 'FULFILLED'
+      ) {
+        fulfillmentId = `already_fulfilled_${Date.now()}`;
+      }
+
+      for (const fo of fulfillable) {
+        const createGql = await shopifyAdminFetch<{
+          data?: {
+            fulfillmentCreate?: {
+              fulfillment?: { id: string } | null;
+              userErrors?: Array<{ field?: string[]; message: string }>;
+            };
+          };
+        }>(store, '/graphql.json', {
           method: 'POST',
           body: JSON.stringify({
-            fulfillment: {
-              notify_customer: true,
-              tracking_info: {
-                company: settings.brandName,
-                number: shipment.trackingCode,
-                url: trackingUrl
-              },
-              line_items_by_fulfillment_order: openFos.map((fo) => ({
-                fulfillment_order_id: fo.id
-              }))
+            query: `
+              mutation CreateFulfillment($fulfillment: FulfillmentInput!) {
+                fulfillmentCreate(fulfillment: $fulfillment) {
+                  fulfillment {
+                    id
+                  }
+                  userErrors {
+                    field
+                    message
+                  }
+                }
+              }
+            `,
+            variables: {
+              fulfillment: {
+                notifyCustomer: true,
+                trackingInfo: {
+                  company: settings.brandName,
+                  number: shipment.trackingCode,
+                  url: trackingUrl
+                },
+                lineItemsByFulfillmentOrder: [{ fulfillmentOrderId: fo.id }]
+              }
             }
           })
+        });
+
+        const createdId = createGql.data?.fulfillmentCreate?.fulfillment?.id;
+        const userErrors = createGql.data?.fulfillmentCreate?.userErrors || [];
+        if (createdId) {
+          fulfillmentId = createdId;
+        } else if (userErrors.length > 0 && !fulfillmentId) {
+          throw new Error(userErrors.map((e) => e.message).join('; '));
         }
+      }
+    } catch (gqlErr) {
+      // Fallback to REST Fulfillment Orders API per fulfillment_order
+      const foData = await shopifyAdminFetch<{
+        fulfillment_orders: { id: number; status: string }[];
+      }>(store, `/orders/${shipment.shopifyOrderId}/fulfillment_orders.json`).catch(() => {
+        throw gqlErr;
+      });
+
+      const openFos = (foData.fulfillment_orders || []).filter(
+        (fo) => fo.status === 'open' || fo.status === 'in_progress' || fo.status === 'scheduled'
       );
-      fulfillmentId = String(createRes.fulfillment.id);
+
+      if (openFos.length === 0) {
+        if ((foData.fulfillment_orders || []).length === 0) {
+          throw new Error(
+            'A Shopify bloqueou leitura do fulfillment deste pedido (possível app 3PL externo). Reautorize o OAuth da loja para liberar escopos 3PL ou clique em "Ativar Local".'
+          );
+        }
+        fulfillmentId = `already_fulfilled_${Date.now()}`;
+      } else {
+        for (const fo of openFos) {
+          const createRes = await shopifyAdminFetch<{ fulfillment: { id: number } }>(
+            store,
+            '/fulfillments.json',
+            {
+              method: 'POST',
+              body: JSON.stringify({
+                fulfillment: {
+                  notify_customer: true,
+                  tracking_info: {
+                    company: settings.brandName,
+                    number: shipment.trackingCode,
+                    url: trackingUrl
+                  },
+                  line_items_by_fulfillment_order: [{ fulfillment_order_id: fo.id }]
+                }
+              })
+            }
+          );
+          fulfillmentId = String(createRes.fulfillment.id);
+        }
+      }
+    }
+
+    if (!fulfillmentId) {
+      fulfillmentId = `synced_${Date.now()}`;
     }
 
     await db.execute({
@@ -644,8 +966,8 @@ export async function approveAndPushFulfillmentToShopify(
       shipmentId: shipment.id,
       statusCode: shipment.currentStatus,
       isInitialCreate: true,
-      fallbackOrigin: originBaseUrl
-    });
+      fallbackOrigin: effectiveBase
+    }).catch(() => {});
     return { ok: true, mode: 'LIVE', trackingUrl, scheduledSteps };
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Falha ao comunicar com Shopify';

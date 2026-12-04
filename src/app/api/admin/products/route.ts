@@ -5,7 +5,8 @@ import { createUuid, getProductById, listProducts } from '@/lib/db/queries';
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
   const onlyActive = searchParams.get('active') === '1';
-  const products = await listProducts(onlyActive);
+  const shopifyStoreId = searchParams.get('shopifyStoreId') || undefined;
+  const products = await listProducts(onlyActive, shopifyStoreId);
   return NextResponse.json({ products });
 }
 
@@ -57,11 +58,14 @@ export async function POST(req: NextRequest) {
 
     await db.execute({
       sql: `INSERT INTO products (
-        id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
+        id, shopify_store_id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
         variants_json, is_active, created_at, updated_at
-      ) VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         id,
+        body.shopifyStoreId && body.shopifyStoreId !== 'ALL' && body.shopifyStoreId !== 'MANUAL'
+          ? String(body.shopifyStoreId)
+          : null,
         nameEs,
         body.internalNamePt ? String(body.internalNamePt).trim() : null,
         body.sku ? String(body.sku).trim() : null,

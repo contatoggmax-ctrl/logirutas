@@ -11,7 +11,9 @@ import {
   ExternalLink,
   Send,
   RefreshCw,
-  Package
+  Package,
+  AlertCircle,
+  CheckCircle2
 } from 'lucide-react';
 import { PortalSettings, Shipment, ShippingModel } from '@/lib/types';
 import { COUNTRY_LIST } from '@/lib/constants/countries';
@@ -20,6 +22,7 @@ import { renderCustomerMessageEs } from '@/lib/utils/privacy';
 import { formatDateTimePt } from '@/lib/utils/dates';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
+import { useAdminStore } from '@/components/admin/AdminStoreContext';
 
 interface Metrics {
   totalActive: number;
@@ -29,10 +32,13 @@ interface Metrics {
   delivered: number;
   exceptions: number;
   pendingShopifyApproval: number;
+  syncErrorCount?: number;
 }
 
 export default function AdminDashboardPage() {
   const { toast } = useToast();
+  const { selectedStoreId, selectedStore, loadingStores, syncVersion } = useAdminStore();
+
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [metrics, setMetrics] = useState<Metrics>({
     totalActive: 0,
@@ -41,7 +47,8 @@ export default function AdminDashboardPage() {
     outForDelivery: 0,
     delivered: 0,
     exceptions: 0,
-    pendingShopifyApproval: 0
+    pendingShopifyApproval: 0,
+    syncErrorCount: 0
   });
   const [settings, setSettings] = useState<PortalSettings | null>(null);
   const [shippingModels, setShippingModels] = useState<ShippingModel[]>([]);
@@ -56,7 +63,13 @@ export default function AdminDashboardPage() {
   const [shippingModelId, setShippingModelId] = useState('ALL');
   const [shopifySyncStatus, setShopifySyncStatus] = useState('ALL');
 
+  // Clear selection whenever user switches Shopify store tab
+  useEffect(() => {
+    setSelectedIds([]);
+  }, [selectedStoreId]);
+
   const fetchDashboard = useCallback(async () => {
+    if (loadingStores) return;
     setLoading(true);
     try {
       const params = new URLSearchParams();
@@ -65,6 +78,9 @@ export default function AdminDashboardPage() {
       if (status !== 'ALL') params.set('status', status);
       if (shippingModelId !== 'ALL') params.set('shippingModelId', shippingModelId);
       if (shopifySyncStatus !== 'ALL') params.set('shopifySyncStatus', shopifySyncStatus);
+      if (selectedStoreId && selectedStoreId !== 'ALL') {
+        params.set('shopifyStoreId', selectedStoreId);
+      }
 
       const [shipRes, smRes] = await Promise.all([
         fetch(`/api/admin/shipments?${params.toString()}`),
@@ -85,14 +101,28 @@ export default function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [search, country, status, shippingModelId, shopifySyncStatus, toast]);
+  }, [
+    loadingStores,
+    search,
+    country,
+    status,
+    shippingModelId,
+    shopifySyncStatus,
+    selectedStoreId,
+    toast
+  ]);
 
   useEffect(() => {
     fetchDashboard();
-  }, [fetchDashboard]);
+  }, [fetchDashboard, syncVersion]);
 
   const getPublicLink = (code: string) => {
-    const base = settings?.publicBaseUrl?.trim() || window.location.origin;
+    const cfg = settings?.publicBaseUrl?.trim() || '';
+    const origin = typeof window !== 'undefined' ? window.location.origin : '';
+    const base =
+      cfg === 'https://logirutas.com' && origin.includes('.vercel.app')
+        ? origin
+        : cfg || origin;
     return `${base.replace(/\/$/, '')}/track/${code}`;
   };
 
@@ -141,17 +171,25 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const handleApproveShopify = async (s: Shipment) => {
+  const handleApproveShopify = async (s: Shipment, forceLocalOnly = false) => {
     setBusyId(s.id);
     try {
       const res = await fetch(`/api/admin/shipments/${s.id}/approve-shopify`, {
-        method: 'POST'
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ forceLocalOnly })
       });
       const data = await res.json();
       if (!res.ok) {
         toast(data.error || 'Falha ao enviar fulfillment.', 'error');
+        fetchDashboard();
       } else {
-        toast(`Guia ${s.trackingCode} sincronizada com Shopify.`, 'success');
+        toast(
+          forceLocalOnly
+            ? `Guia ${s.trackingCode} ativada localmente e automação iniciada!`
+            : `Guia ${s.trackingCode} sincronizada com a Shopify com sucesso!`,
+          'success'
+        );
         fetchDashboard();
       }
     } finally {
@@ -187,19 +225,32 @@ export default function AdminDashboardPage() {
     }
   };
 
-  const handleBulkApproveShopify = async () => {
+  const handleBulkApproveShopify = async (forceLocalOnly = false) => {
     if (selectedIds.length === 0) return;
     setBulkBusy(true);
     try {
       const res = await fetch('/api/admin/shipments/bulk-approve', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ shipmentIds: selectedIds })
+        body: JSON.stringify({ shipmentIds: selectedIds, forceLocalOnly })
       });
       const data = await res.json();
       if (res.ok) {
-        toast(`${data.approved} guia(s) sincronizadas com Shopify.`, 'success');
-        setSelectedIds([]);
+        if (data.failed > 0) {
+          const sampleErr = data.errors?.[0]?.error || 'Erro ao comunicar com Shopify';
+          toast(
+            `${data.approved} sincronizada(s), ${data.failed} falha(s): ${sampleErr}`,
+            data.approved > 0 ? 'info' : 'error'
+          );
+        } else {
+          toast(
+            forceLocalOnly
+              ? `${data.approved} guia(s) ativada(s) localmente!`
+              : `${data.approved} guia(s) sincronizada(s) com a Shopify!`,
+            'success'
+          );
+          setSelectedIds([]);
+        }
         fetchDashboard();
       } else {
         toast(data.error || 'Erro na aprovação em lote.', 'error');
@@ -215,16 +266,29 @@ export default function AdminDashboardPage() {
     );
   };
 
+  const scopeTitle = selectedStore
+    ? selectedStore.storeLabel
+    : selectedStoreId === 'MANUAL'
+      ? 'Guias Manuais / Avulsas'
+      : 'Todas as Lojas';
+
   return (
     <div className="space-y-5">
       {/* Clean Corporate Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-lg font-semibold text-slate-900 tracking-tight">
-            Guias de Rastreamento
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-lg font-semibold text-slate-900 tracking-tight">
+              Guias de Rastreamento
+            </h1>
+            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-900 text-white">
+              {scopeTitle}
+            </span>
+          </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            Controle centralizado de remessas e sincronização de pedidos Shopify (AR · CL · CO · MX)
+            {selectedStore
+              ? `Exibindo exclusivamente pedidos e guias da loja ${selectedStore.shopDomain}`
+              : 'Controle centralizado de remessas e sincronização de pedidos Shopify (AR · CL · CO · MX)'}
           </p>
         </div>
 
@@ -237,10 +301,10 @@ export default function AdminDashboardPage() {
             Atualizar
           </button>
           <Link
-            href="/admin/shopify"
+            href="/admin/produtos"
             className="h-8 inline-flex items-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 px-3 text-xs font-medium text-slate-700"
           >
-            Lojas Shopify
+            Produtos desta Loja
           </Link>
           <Link
             href="/admin/rastreios/novo"
@@ -292,27 +356,35 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Subtle Pending Shopify Callout */}
+      {/* Pending Shopify Callout */}
       {metrics.pendingShopifyApproval > 0 && (
         <div className="bg-white border border-slate-200 border-l-4 border-l-slate-900 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="text-xs text-slate-700">
             <strong className="font-semibold text-slate-900">
               {metrics.pendingShopifyApproval} pedido(s) importado(s) da Shopify
             </strong>{' '}
-            aguardando liberação de fulfillment e notificação ao destinatário.
+            aguardando liberação de fulfillment e notificação ao destinatário
+            {selectedStore ? ` (${selectedStore.storeLabel})` : ''}.
+            {metrics.syncErrorCount ? (
+              <span className="text-rose-700 font-medium ml-1">
+                • {metrics.syncErrorCount} com alerta de permissão (reautorize OAuth em Integrações Shopify se usar 3PL ou ative localmente).
+              </span>
+            ) : null}
           </div>
-          <button
-            onClick={() =>
-              setShopifySyncStatus(
-                shopifySyncStatus === 'PENDING_APPROVAL' ? 'ALL' : 'PENDING_APPROVAL'
-              )
-            }
-            className="text-xs font-semibold text-slate-900 hover:underline shrink-0 cursor-pointer"
-          >
-            {shopifySyncStatus === 'PENDING_APPROVAL'
-              ? 'Exibir todas as guias'
-              : 'Filtrar fila pendente →'}
-          </button>
+          <div className="flex items-center gap-3 shrink-0">
+            <button
+              onClick={() =>
+                setShopifySyncStatus(
+                  shopifySyncStatus === 'PENDING_APPROVAL' ? 'ALL' : 'PENDING_APPROVAL'
+                )
+              }
+              className="text-xs font-semibold text-slate-900 hover:underline cursor-pointer"
+            >
+              {shopifySyncStatus === 'PENDING_APPROVAL'
+                ? 'Exibir todas as guias'
+                : 'Filtrar fila pendente →'}
+            </button>
+          </div>
         </div>
       )}
 
@@ -383,26 +455,35 @@ export default function AdminDashboardPage() {
                 onChange={(e) => setShopifySyncStatus(e.target.value)}
                 className="w-full h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:outline-none focus:border-slate-900"
               >
-                <option value="ALL">Origem: Todas</option>
-                <option value="PENDING_APPROVAL">Pendente Shopify</option>
+                <option value="ALL">Fila: Todas</option>
+                <option value="PENDING_APPROVAL">Pendente / Aguardando</option>
                 <option value="SYNCED">Sincronizado Shopify</option>
+                <option value="SYNC_ERROR">Com Alerta Sync</option>
                 <option value="MANUAL">Emissão manual</option>
               </select>
             </div>
           </div>
 
           {selectedIds.length > 0 && (
-            <div className="flex items-center justify-between bg-slate-900 text-white rounded-md px-3 py-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 text-white rounded-md px-3 py-2 text-xs">
               <span>{selectedIds.length} guia(s) selecionada(s)</span>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => setSelectedIds([])}
-                  className="text-slate-300 hover:text-white px-2"
+                  className="text-slate-300 hover:text-white px-2 cursor-pointer"
                 >
                   Desmarcar
                 </button>
                 <button
-                  onClick={handleBulkApproveShopify}
+                  onClick={() => handleBulkApproveShopify(true)}
+                  disabled={bulkBusy}
+                  className="inline-flex items-center gap-1.5 rounded border border-slate-600 bg-slate-800 text-white font-medium px-2.5 py-1 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+                >
+                  <CheckCircle2 className="w-3 h-3" />
+                  Ativar Rastreio Local
+                </button>
+                <button
+                  onClick={() => handleBulkApproveShopify(false)}
                   disabled={bulkBusy}
                   className="inline-flex items-center gap-1.5 rounded bg-white text-slate-900 font-semibold px-2.5 py-1 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
                 >
@@ -441,7 +522,7 @@ export default function AdminDashboardPage() {
               {shipments.length === 0 && !loading && (
                 <tr>
                   <td colSpan={7} className="py-10 text-center text-slate-400">
-                    Nenhum registro encontrado para os filtros aplicados.
+                    Nenhum pedido encontrado nesta loja/filtro. Clique em &ldquo;Sincronizar Pedidos & Produtos&rdquo; na barra superior para buscar na Shopify.
                   </td>
                 </tr>
               )}
@@ -449,6 +530,9 @@ export default function AdminDashboardPage() {
               {shipments.map((s) => {
                 const nextSt = STATUS_METADATA[s.currentStatus]?.nextLogicalStatus;
                 const firstItem = s.items?.[0];
+                const needsApproval =
+                  s.shopifySyncStatus === 'PENDING_APPROVAL' ||
+                  s.shopifySyncStatus === 'SYNC_ERROR';
 
                 return (
                   <tr key={s.id} className="hover:bg-slate-50/70 transition-colors">
@@ -473,13 +557,27 @@ export default function AdminDashboardPage() {
                           {s.trackingCode}
                         </Link>
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-slate-400">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
                         <span>{s.shopifyOrderNumber ? `Shopify ${s.shopifyOrderNumber}` : 'Manual'}</span>
+                        {selectedStoreId === 'ALL' && s.shopifyStoreLabel && (
+                          <span className="text-[10px] font-medium text-slate-600 bg-slate-100 px-1.5 rounded">
+                            {s.shopifyStoreLabel}
+                          </span>
+                        )}
                         <span>·</span>
                         <span>{formatDateTimePt(s.createdAt).slice(0, 10)}</span>
                         {s.shopifySyncStatus === 'PENDING_APPROVAL' && (
                           <span className="text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 px-1.5 rounded">
                             Pendente
+                          </span>
+                        )}
+                        {s.shopifySyncStatus === 'SYNC_ERROR' && (
+                          <span
+                            title={s.shopifySyncError || 'Erro ao enviar fulfillment para Shopify'}
+                            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-1.5 rounded cursor-help"
+                          >
+                            <AlertCircle className="w-2.5 h-2.5" />
+                            Erro Sync
                           </span>
                         )}
                         {s.refundData && (
@@ -501,6 +599,11 @@ export default function AdminDashboardPage() {
                           </Link>
                         )}
                       </div>
+                      {s.shopifySyncStatus === 'SYNC_ERROR' && s.shopifySyncError && (
+                        <p className="text-[10px] text-rose-600 max-w-[230px] truncate mt-0.5" title={s.shopifySyncError}>
+                          {s.shopifySyncError}
+                        </p>
+                      )}
                     </td>
 
                     <td className="py-3 px-3 align-middle">
@@ -587,15 +690,27 @@ export default function AdminDashboardPage() {
 
                     <td className="py-3 pl-3 pr-4 align-middle whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1">
-                        {s.shopifySyncStatus === 'PENDING_APPROVAL' && (
-                          <button
-                            onClick={() => handleApproveShopify(s)}
-                            disabled={busyId === s.id}
-                            className="h-7 inline-flex items-center gap-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium px-2.5 cursor-pointer disabled:opacity-50"
-                          >
-                            <Send className="w-3 h-3" />
-                            Aprovar
-                          </button>
+                        {needsApproval && (
+                          <>
+                            <button
+                              onClick={() => handleApproveShopify(s, false)}
+                              disabled={busyId === s.id}
+                              className="h-7 inline-flex items-center gap-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium px-2.5 cursor-pointer disabled:opacity-50"
+                            >
+                              <Send className="w-3 h-3" />
+                              {s.shopifySyncStatus === 'SYNC_ERROR' ? 'Tentar Sync' : 'Aprovar'}
+                            </button>
+                            {s.shopifySyncStatus === 'SYNC_ERROR' && (
+                              <button
+                                onClick={() => handleApproveShopify(s, true)}
+                                disabled={busyId === s.id}
+                                title="Ativar guia e e-mail no LogiRutas mesmo sem criar fulfillment na Shopify"
+                                className="h-7 inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold px-2 cursor-pointer disabled:opacity-50"
+                              >
+                                Ativar Local
+                              </button>
+                            )}
+                          </>
                         )}
 
                         {nextSt && (

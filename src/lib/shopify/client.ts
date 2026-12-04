@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { ShopifyStore } from '@/lib/types';
 
 export const SHOPIFY_OAUTH_SCOPES =
-  'read_orders,write_orders,read_products,read_fulfillments,write_fulfillments,read_merchant_managed_fulfillment_orders,write_merchant_managed_fulfillment_orders';
+  'read_orders,write_orders,read_products,read_fulfillments,write_fulfillments,read_merchant_managed_fulfillment_orders,write_merchant_managed_fulfillment_orders,read_assigned_fulfillment_orders,write_assigned_fulfillment_orders,read_third_party_fulfillment_orders,write_third_party_fulfillment_orders';
 
 declare global {
   // eslint-disable-next-line no-var

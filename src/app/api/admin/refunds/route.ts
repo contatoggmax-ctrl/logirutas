@@ -1,9 +1,10 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { listShipments } from '@/lib/db/queries';
 
-export async function GET() {
+export async function GET(req: NextRequest) {
   try {
-    const all = await listShipments();
+    const shopifyStoreId = req.nextUrl.searchParams.get('shopifyStoreId') || undefined;
+    const all = await listShipments({ shopifyStoreId });
     const withRefunds = all
       .filter((s) => Boolean(s.refundData))
       .sort((a, b) => {

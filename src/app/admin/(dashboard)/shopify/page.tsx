@@ -19,15 +19,17 @@ import { CountryCode, ShippingModel, ShopifyStore } from '@/lib/types';
 import { COUNTRIES, COUNTRY_LIST } from '@/lib/constants/countries';
 import { formatDateTimePt } from '@/lib/utils/dates';
 import { useToast } from '@/components/ui/ToastProvider';
+import { useAdminStore } from '@/components/admin/AdminStoreContext';
 
 const REQUIRED_SCOPES_TEXT =
-  'read_orders, write_orders, read_products, read_fulfillments, write_fulfillments, read_merchant_managed_fulfillment_orders, write_merchant_managed_fulfillment_orders';
+  'read_orders, write_orders, read_products, read_fulfillments, write_fulfillments, read_merchant_managed_fulfillment_orders, write_merchant_managed_fulfillment_orders, read_assigned_fulfillment_orders, write_assigned_fulfillment_orders, read_third_party_fulfillment_orders, write_third_party_fulfillment_orders';
 
 type AuthMode = 'OAUTH' | 'CLIENT_CREDENTIALS' | 'LEGACY_TOKEN';
 
 export default function AdminShopifyHubPage() {
   const { toast } = useToast();
   const router = useRouter();
+  const { setSelectedStoreId, refreshStores: refreshGlobalStores, notifyDataSynced } = useAdminStore();
   const [stores, setStores] = useState<ShopifyStore[]>([]);
   const [shippingModels, setShippingModels] = useState<ShippingModel[]>([]);
   const [envCredentialsConfigured, setEnvCredentialsConfigured] = useState(false);
@@ -221,6 +223,7 @@ export default function AdminShopifyHubPage() {
       toast(editingId ? 'Loja atualizada!' : 'Loja Shopify salva!', 'success');
       setShowForm(false);
       loadStores();
+      refreshGlobalStores();
     } finally {
       setSavingForm(false);
     }
@@ -238,6 +241,8 @@ export default function AdminShopifyHubPage() {
       if (res.ok && data.ok) {
         toast(data.message || 'Webhook registrado automaticamente!', 'success');
         loadStores();
+        refreshGlobalStores();
+        notifyDataSynced();
       } else {
         toast(data.error || 'Falha ao registrar webhook automático.', 'error');
       }
@@ -275,6 +280,8 @@ export default function AdminShopifyHubPage() {
           data.failed ? 'info' : 'success'
         );
         loadStores();
+        refreshGlobalStores();
+        notifyDataSynced();
       } else {
         toast(data.error || 'Erro ao sincronizar.', 'error');
       }
@@ -309,6 +316,7 @@ export default function AdminShopifyHubPage() {
     await fetch(`/api/admin/shopify/stores/${st.id}`, { method: 'DELETE' });
     toast('Loja desconectada.', 'info');
     loadStores();
+    refreshGlobalStores();
   };
 
   const getStoreAuthBadge = (st: ShopifyStore) => {
@@ -797,14 +805,29 @@ export default function AdminShopifyHubPage() {
                 </span>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  {(st.accessToken === 'PENDING_OAUTH' ||
-                    (st.accessToken.startsWith('shpat_demo') && canRunOAuth)) && (
+                  <button
+                    onClick={() => {
+                      setSelectedStoreId(st.id);
+                      router.push('/admin');
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-900 cursor-pointer"
+                  >
+                    Abrir Painel desta Loja →
+                  </button>
+
+                  {canRunOAuth && (
                     <button
                       onClick={() => handleAuthorizeOAuthNow(st)}
-                      className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
+                        st.accessToken === 'PENDING_OAUTH' || st.accessToken.startsWith('shpat_demo')
+                          ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                          : 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700'
+                      }`}
                     >
                       <ExternalLink className="w-3.5 h-3.5" />
-                      Autorizar na Shopify
+                      {st.accessToken === 'PENDING_OAUTH' || st.accessToken.startsWith('shpat_demo')
+                        ? 'Autorizar na Shopify'
+                        : 'Reautorizar OAuth'}
                     </button>
                   )}
 

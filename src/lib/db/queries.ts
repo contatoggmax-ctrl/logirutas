@@ -93,6 +93,8 @@ export function mapShippingModel(row: Row): ShippingModel {
 export function mapProduct(row: Row): Product {
   return {
     id: String(row.id),
+    shopifyStoreId: row.shopify_store_id ? String(row.shopify_store_id) : null,
+    shopifyStoreLabel: row.shopify_store_label ? String(row.shopify_store_label) : null,
     shopifyProductId: row.shopify_product_id ? String(row.shopify_product_id) : null,
     nameEs: String(row.name_es),
     internalNamePt: row.internal_name_pt ? String(row.internal_name_pt) : null,
@@ -224,18 +226,47 @@ export async function getShippingModelById(id: string): Promise<ShippingModel | 
   return mapShippingModel(res.rows[0]);
 }
 
-export async function listProducts(onlyActive = false): Promise<Product[]> {
+export async function listProducts(
+  onlyActive = false,
+  shopifyStoreId?: string
+): Promise<Product[]> {
   const db = await getDb();
-  const sql = onlyActive
-    ? 'SELECT * FROM products WHERE is_active = 1 ORDER BY created_at DESC'
-    : 'SELECT * FROM products ORDER BY created_at DESC';
-  const res = await db.execute(sql);
+  const clauses: string[] = [];
+  const args: (string | number)[] = [];
+
+  if (onlyActive) {
+    clauses.push('p.is_active = 1');
+  }
+  if (shopifyStoreId && shopifyStoreId !== 'ALL') {
+    if (shopifyStoreId === 'MANUAL') {
+      clauses.push('p.shopify_store_id IS NULL');
+    } else {
+      clauses.push('p.shopify_store_id = ?');
+      args.push(shopifyStoreId);
+    }
+  }
+
+  const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+  const res = await db.execute({
+    sql: `SELECT p.*, st.store_label AS shopify_store_label
+          FROM products p
+          LEFT JOIN shopify_stores st ON st.id = p.shopify_store_id
+          ${whereSql}
+          ORDER BY p.created_at DESC`,
+    args
+  });
   return res.rows.map(mapProduct);
 }
 
 export async function getProductById(id: string): Promise<Product | null> {
   const db = await getDb();
-  const res = await db.execute({ sql: 'SELECT * FROM products WHERE id = ?', args: [id] });
+  const res = await db.execute({
+    sql: `SELECT p.*, st.store_label AS shopify_store_label
+          FROM products p
+          LEFT JOIN shopify_stores st ON st.id = p.shopify_store_id
+          WHERE p.id = ?`,
+    args: [id]
+  });
   if (res.rows.length === 0) return null;
   return mapProduct(res.rows[0]);
 }
@@ -362,12 +393,20 @@ export async function listShipments(filters: ShipmentFilterOptions = {}): Promis
     args.push(filters.shippingModelId);
   }
   if (filters.shopifySyncStatus && filters.shopifySyncStatus !== 'ALL') {
-    clauses.push('s.shopify_sync_status = ?');
-    args.push(filters.shopifySyncStatus);
+    if (filters.shopifySyncStatus === 'PENDING_APPROVAL') {
+      clauses.push("(s.shopify_sync_status = 'PENDING_APPROVAL' OR s.shopify_sync_status = 'SYNC_ERROR')");
+    } else {
+      clauses.push('s.shopify_sync_status = ?');
+      args.push(filters.shopifySyncStatus);
+    }
   }
   if (filters.shopifyStoreId && filters.shopifyStoreId !== 'ALL') {
-    clauses.push('s.shopify_store_id = ?');
-    args.push(filters.shopifyStoreId);
+    if (filters.shopifyStoreId === 'MANUAL') {
+      clauses.push('s.shopify_store_id IS NULL');
+    } else {
+      clauses.push('s.shopify_store_id = ?');
+      args.push(filters.shopifyStoreId);
+    }
   }
   if (filters.search && filters.search.trim()) {
     const term = `%${filters.search.trim().toLowerCase()}%`;
@@ -417,11 +456,24 @@ export interface DashboardMetrics {
   delivered: number;
   exceptions: number;
   pendingShopifyApproval: number;
+  syncErrorCount: number;
 }
 
-export async function getDashboardMetrics(): Promise<DashboardMetrics> {
+export async function getDashboardMetrics(shopifyStoreId?: string): Promise<DashboardMetrics> {
   const db = await getDb();
-  const res = await db.execute('SELECT current_status, shopify_sync_status FROM shipments');
+  let sql = 'SELECT current_status, shopify_sync_status FROM shipments';
+  const args: (string | number)[] = [];
+
+  if (shopifyStoreId && shopifyStoreId !== 'ALL') {
+    if (shopifyStoreId === 'MANUAL') {
+      sql += ' WHERE shopify_store_id IS NULL';
+    } else {
+      sql += ' WHERE shopify_store_id = ?';
+      args.push(shopifyStoreId);
+    }
+  }
+
+  const res = await db.execute({ sql, args });
   let totalActive = 0;
   let preparing = 0;
   let inTransit = 0;
@@ -429,12 +481,14 @@ export async function getDashboardMetrics(): Promise<DashboardMetrics> {
   let delivered = 0;
   let exceptions = 0;
   let pendingShopifyApproval = 0;
+  let syncErrorCount = 0;
 
   for (const r of res.rows) {
     const st = String(r.current_status) as ShipmentStatus;
     const syncSt = String(r.shopify_sync_status);
 
-    if (syncSt === 'PENDING_APPROVAL') pendingShopifyApproval++;
+    if (syncSt === 'PENDING_APPROVAL' || syncSt === 'SYNC_ERROR') pendingShopifyApproval++;
+    if (syncSt === 'SYNC_ERROR') syncErrorCount++;
 
     if (st === 'DELIVERED') {
       delivered++;
@@ -455,7 +509,8 @@ export async function getDashboardMetrics(): Promise<DashboardMetrics> {
     outForDelivery,
     delivered,
     exceptions,
-    pendingShopifyApproval
+    pendingShopifyApproval,
+    syncErrorCount
   };
 }
 

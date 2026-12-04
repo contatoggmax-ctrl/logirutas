@@ -8,8 +8,13 @@ export async function POST(
 ) {
   try {
     const { id } = await context.params;
-    const origin = new URL(req.url).origin;
-    const result = await approveAndPushFulfillmentToShopify(id, origin);
+    const body = await req.json().catch(() => ({}));
+    const forceLocalOnly = Boolean(body?.forceLocalOnly);
+    const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
+    const host = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || '';
+    const origin = host ? `${proto}://${host}` : new URL(req.url).origin;
+
+    const result = await approveAndPushFulfillmentToShopify(id, origin, forceLocalOnly);
     const shipment = await getShipmentById(id);
     return NextResponse.json({
       ok: true,

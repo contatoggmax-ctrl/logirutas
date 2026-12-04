@@ -100,6 +100,8 @@ export interface ShopifyStore {
 
 export interface Product {
   id: string;
+  shopifyStoreId: string | null;
+  shopifyStoreLabel?: string | null;
   shopifyProductId: string | null;
   nameEs: string;
   internalNamePt: string | null;

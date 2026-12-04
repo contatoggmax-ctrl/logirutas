@@ -106,6 +106,7 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE TABLE IF NOT EXISTS products (
     id TEXT PRIMARY KEY,
+    shopify_store_id TEXT,
     shopify_product_id TEXT,
     name_es TEXT NOT NULL,
     internal_name_pt TEXT,
@@ -211,7 +212,8 @@ export async function getDb(): Promise<Client> {
         'ALTER TABLE portal_settings ADD COLUMN email_config_json TEXT',
         'ALTER TABLE shopify_stores ADD COLUMN client_id TEXT',
         'ALTER TABLE shopify_stores ADD COLUMN client_secret TEXT',
-        'ALTER TABLE shopify_stores ADD COLUMN webhooks_registered INTEGER NOT NULL DEFAULT 0'
+        'ALTER TABLE shopify_stores ADD COLUMN webhooks_registered INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE products ADD COLUMN shopify_store_id TEXT'
       ];
       for (const alt of alterStatements) {
         try {
@@ -219,6 +221,22 @@ export async function getDb(): Promise<Client> {
         } catch {
           // Column already exists
         }
+      }
+      // Backfill shopify_store_id on already-imported products using shipment_items -> shipments
+      try {
+        await client.execute(`
+          UPDATE products
+          SET shopify_store_id = (
+            SELECT s.shopify_store_id
+            FROM shipment_items si
+            JOIN shipments s ON s.id = si.shipment_id
+            WHERE si.product_id = products.id AND s.shopify_store_id IS NOT NULL
+            LIMIT 1
+          )
+          WHERE shopify_store_id IS NULL AND shopify_product_id IS NOT NULL
+        `);
+      } catch {
+        // Ignore if empty
       }
       await seedDatabaseIfNeeded(client);
     })().catch((err) => {

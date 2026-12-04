@@ -20,6 +20,7 @@ export async function GET(req: NextRequest) {
   try {
     await processDueScheduledEvents();
     const { searchParams } = new URL(req.url);
+    const storeFilter = searchParams.get('shopifyStoreId') || undefined;
     const [shipments, metrics, settings] = await Promise.all([
       listShipments({
         search: searchParams.get('search') || undefined,
@@ -27,9 +28,9 @@ export async function GET(req: NextRequest) {
         status: searchParams.get('status') || undefined,
         shippingModelId: searchParams.get('shippingModelId') || undefined,
         shopifySyncStatus: searchParams.get('shopifySyncStatus') || undefined,
-        shopifyStoreId: searchParams.get('shopifyStoreId') || undefined
+        shopifyStoreId: storeFilter
       }),
-      getDashboardMetrics(),
+      getDashboardMetrics(storeFilter),
       getPortalSettings()
     ]);
 

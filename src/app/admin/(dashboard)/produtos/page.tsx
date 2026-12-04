@@ -9,15 +9,13 @@ import {
   Upload,
   Package,
   CheckCircle2,
-  XCircle
+  XCircle,
+  RefreshCw
 } from 'lucide-react';
 import { Product } from '@/lib/types';
 import { useToast } from '@/components/ui/ToastProvider';
+import { useAdminStore } from '@/components/admin/AdminStoreContext';
 
-/**
- * Compresses any uploaded local image into a compact WebP Data URI (~25-45KB)
- * so images persist 100% inside Turso/LibSQL on Vercel Serverless without needing S3!
- */
 async function compressImageFileToWebpDataUri(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -57,9 +55,12 @@ async function compressImageFileToWebpDataUri(file: File): Promise<string> {
 
 export default function AdminProdutosPage() {
   const { toast } = useToast();
+  const { selectedStoreId, selectedStore, loadingStores, syncVersion } = useAdminStore();
+
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [syncingCatalog, setSyncingCatalog] = useState(false);
 
   // Modal / Form State
   const [showForm, setShowForm] = useState(false);
@@ -71,19 +72,46 @@ export default function AdminProdutosPage() {
   const [variantsText, setVariantsText] = useState('');
 
   const loadProducts = useCallback(async () => {
+    if (loadingStores) return;
     setLoading(true);
     try {
-      const res = await fetch('/api/admin/products');
+      const params = new URLSearchParams();
+      if (selectedStoreId && selectedStoreId !== 'ALL') {
+        params.set('shopifyStoreId', selectedStoreId);
+      }
+      const res = await fetch(`/api/admin/products?${params.toString()}`);
       const data = await res.json();
       if (res.ok) setProducts(data.products || []);
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadingStores, selectedStoreId]);
 
   useEffect(() => {
     loadProducts();
-  }, [loadProducts]);
+  }, [loadProducts, syncVersion]);
+
+  const handleSyncCatalogFromShopify = async () => {
+    if (!selectedStore) return;
+    setSyncingCatalog(true);
+    try {
+      const res = await fetch(`/api/admin/shopify/stores/${selectedStore.id}/sync-products`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (res.ok) {
+        toast(
+          `Catálogo ${selectedStore.storeLabel}: ${data.totalFound} produto(s) encontrado(s) (${data.imported} novo(s), ${data.updated} atualizado(s))!`,
+          'success'
+        );
+        loadProducts();
+      } else {
+        toast(data.error || 'Erro ao puxar produtos da Shopify.', 'error');
+      }
+    } finally {
+      setSyncingCatalog(false);
+    }
+  };
 
   const openCreateForm = () => {
     setEditingId(null);
@@ -131,7 +159,8 @@ export default function AdminProdutosPage() {
           internalNamePt,
           sku,
           imageUrl,
-          variantsText
+          variantsText,
+          shopifyStoreId: selectedStoreId
         })
       });
       const data = await res.json();
@@ -179,25 +208,51 @@ export default function AdminProdutosPage() {
     loadProducts();
   };
 
+  const scopeTitle = selectedStore
+    ? selectedStore.storeLabel
+    : selectedStoreId === 'MANUAL'
+      ? 'Produtos Manuais / Avulsos'
+      : 'Todas as Lojas';
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            Catálogo de Produtos (Criar Produto)
-          </h1>
+          <div className="flex flex-wrap items-center gap-2">
+            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+              Catálogo de Produtos
+            </h1>
+            <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-900 text-white">
+              {scopeTitle}
+            </span>
+          </div>
           <p className="text-sm text-slate-600 mt-0.5">
-            Cadastre seus produtos da Shopify para selecioná-los rapidamente ao criar um rastreio (produtos vindos via Webhook também entram aqui automaticamente).
+            {selectedStore
+              ? `Gerenciando exclusivamente os produtos da loja ${selectedStore.shopDomain}.`
+              : 'Selecione uma loja Shopify na barra superior para isolar os produtos de cada operação.'}
           </p>
         </div>
 
-        <button
-          onClick={openCreateForm}
-          className="inline-flex items-center gap-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold text-sm px-4 py-2.5 shadow-sm cursor-pointer"
-        >
-          <Plus className="w-4 h-4" />
-          Criar Novo Produto
-        </button>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {selectedStore && !selectedStore.accessToken.startsWith('shpat_demo') && (
+            <button
+              type="button"
+              onClick={handleSyncCatalogFromShopify}
+              disabled={syncingCatalog}
+              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm px-4 py-2.5 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-4 h-4 ${syncingCatalog ? 'animate-spin' : ''}`} />
+              {syncingCatalog ? 'Importando...' : 'Puxar Catálogo desta Shopify'}
+            </button>
+          )}
+          <button
+            onClick={openCreateForm}
+            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs sm:text-sm px-4 py-2.5 shadow-sm cursor-pointer"
+          >
+            <Plus className="w-4 h-4" />
+            Criar Novo Produto
+          </button>
+        </div>
       </div>
 
       {showForm && (
@@ -321,7 +376,7 @@ export default function AdminProdutosPage() {
             <button
               type="submit"
               disabled={saving}
-              className="rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold px-5 py-2.5 cursor-pointer disabled:opacity-50"
+              className="rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-5 py-2.5 cursor-pointer disabled:opacity-50"
             >
               {saving ? 'Salvando...' : editingId ? 'Salvar Alterações' : 'Cadastrar Produto'}
             </button>
@@ -352,7 +407,7 @@ export default function AdminProdutosPage() {
               )}
 
               <div className="min-w-0 flex-1">
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <span
                     className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
                       p.isActive
@@ -362,6 +417,15 @@ export default function AdminProdutosPage() {
                   >
                     {p.isActive ? 'Ativo' : 'Inativo'}
                   </span>
+                  {p.shopifyStoreLabel ? (
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 truncate max-w-[140px]">
+                      {p.shopifyStoreLabel}
+                    </span>
+                  ) : (
+                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-50 text-slate-400">
+                      Manual
+                    </span>
+                  )}
                   {p.sku && (
                     <span className="text-[11px] font-mono text-slate-400">{p.sku}</span>
                   )}
@@ -370,7 +434,7 @@ export default function AdminProdutosPage() {
                   {p.nameEs}
                 </h3>
                 {p.internalNamePt && (
-                  <p className="text-xs text-slate-500 mt-0.5">{p.internalNamePt}</p>
+                  <p className="text-xs text-slate-500 mt-0.5 line-clamp-1">{p.internalNamePt}</p>
                 )}
               </div>
             </div>
@@ -432,8 +496,10 @@ export default function AdminProdutosPage() {
         ))}
 
         {!loading && products.length === 0 && (
-          <div className="col-span-full py-12 text-center text-slate-500 text-sm">
-            Nenhum produto cadastrado ainda. Clique em &ldquo;Criar Novo Produto&rdquo;.
+          <div className="col-span-full py-12 text-center bg-white rounded-2xl border border-slate-200 text-slate-500 text-sm">
+            {selectedStore
+              ? `Nenhum produto importado para "${selectedStore.storeLabel}" ainda. Clique em "Puxar Catálogo desta Shopify" acima.`
+              : 'Nenhum produto cadastrado para este filtro.'}
           </div>
         )}
       </div>
