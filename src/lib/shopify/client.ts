@@ -391,7 +391,8 @@ export async function fetchShopifyProductPrimaryImage(
   try {
     const data = await shopifyAdminFetch<{ product?: { image?: { src?: string } } }>(
       store,
-      `/products/${shopifyProductId}.json?fields=id,image`
+      `/products/${shopifyProductId}.json?fields=id,image`,
+      { signal: AbortSignal.timeout(2500) }
     );
     return data.product?.image?.src || null;
   } catch {

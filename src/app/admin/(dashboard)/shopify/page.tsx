@@ -267,9 +267,12 @@ export default function AdminShopifyHubPage() {
       const res = await fetch(`/api/admin/shopify/stores/${st.id}/sync`, { method: 'POST' });
       const data = await res.json();
       if (res.ok) {
+        const extra = data.failed
+          ? ` (${data.failed} falha: ${data.firstError || 'verifique dados'})`
+          : '';
         toast(
-          `Sincronização concluída (${data.mode}): ${data.imported} novo(s) pedido(s) na fila de aprovação!`,
-          'success'
+          `Shopify retornou ${data.totalFound ?? data.imported} pedido(s) não processado(s): ${data.imported} novo(s) importado(s) e ${data.skipped || 0} já na fila!${extra}`,
+          data.failed ? 'info' : 'success'
         );
         loadStores();
       } else {

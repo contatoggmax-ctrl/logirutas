@@ -9,6 +9,7 @@ import {
   resolveAppCredentials,
   verifyShopifyOAuthQueryHmac
 } from '@/lib/shopify/client';
+import { syncRecentOrdersFromShopify } from '@/lib/shopify/sync';
 
 function resolveRequestOrigin(req: NextRequest): string {
   const proto =
@@ -142,6 +143,7 @@ export async function GET(req: NextRequest) {
       } catch {
         webhookStatus = 'manual';
       }
+      await syncRecentOrdersFromShopify(updatedStore.id).catch(() => null);
     }
 
     return redirectToAdminShopify(origin, {

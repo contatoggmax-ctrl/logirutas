@@ -53,6 +53,8 @@ export interface ShopifyOrderPayload {
   contact_email?: string | null;
   phone?: string | null;
   created_at?: string;
+  cancelled_at?: string | null;
+  fulfillment_status?: string | null;
   customer?: {
     first_name?: string;
     last_name?: string;
@@ -98,7 +100,8 @@ async function resolveShippingModelForOrder(
 
 export async function importShopifyOrderPayload(
   store: ShopifyStore,
-  order: ShopifyOrderPayload
+  order: ShopifyOrderPayload,
+  imageCache?: Map<string, string | null>
 ): Promise<{ created: boolean; shipmentId: string; trackingCode: string }> {
   const db = await getDb();
   const shopifyOrderId = String(order.id);
@@ -217,7 +220,12 @@ export async function importShopifyOrderPayload(
         imageUrl = imageUrl || (foundProd.rows[0].image_url ? String(foundProd.rows[0].image_url) : null);
       } else {
         if (!imageUrl) {
-          imageUrl = await fetchShopifyProductPrimaryImage(store, shopifyProdId);
+          if (imageCache && imageCache.has(shopifyProdId)) {
+            imageUrl = imageCache.get(shopifyProdId) || null;
+          } else {
+            imageUrl = await fetchShopifyProductPrimaryImage(store, shopifyProdId);
+            if (imageCache) imageCache.set(shopifyProdId, imageUrl);
+          }
         }
         productId = crypto.randomUUID();
         await db.execute({
@@ -282,9 +290,182 @@ export async function importShopifyOrderPayload(
   return { created: true, shipmentId, trackingCode };
 }
 
+interface GraphQLAddressNode {
+  name?: string | null;
+  firstName?: string | null;
+  lastName?: string | null;
+  address1?: string | null;
+  address2?: string | null;
+  company?: string | null;
+  city?: string | null;
+  province?: string | null;
+  country?: string | null;
+  countryCodeV2?: string | null;
+  zip?: string | null;
+  phone?: string | null;
+}
+
+function mapGraphQLAddress(a?: GraphQLAddressNode | null): ShopifyAddressPayload | null {
+  if (!a) return null;
+  return {
+    name: a.name || undefined,
+    first_name: a.firstName || undefined,
+    last_name: a.lastName || undefined,
+    address1: a.address1 || undefined,
+    address2: a.address2 || null,
+    company: a.company || null,
+    city: a.city || undefined,
+    province: a.province || undefined,
+    country: a.country || undefined,
+    country_code: a.countryCodeV2 || undefined,
+    zip: a.zip || undefined,
+    phone: a.phone || undefined
+  };
+}
+
+async function fetchUnfulfilledOrdersViaGraphQL(
+  store: ShopifyStore
+): Promise<ShopifyOrderPayload[] | null> {
+  const query = `
+    query UnfulfilledOrders {
+      orders(
+        first: 150
+        query: "fulfillment_status:unfulfilled -status:cancelled"
+        sortKey: CREATED_AT
+        reverse: true
+      ) {
+        nodes {
+          legacyResourceId
+          name
+          createdAt
+          cancelledAt
+          email
+          phone
+          shippingAddress {
+            name
+            firstName
+            lastName
+            address1
+            address2
+            company
+            city
+            province
+            country
+            countryCodeV2
+            zip
+            phone
+          }
+          billingAddress {
+            name
+            firstName
+            lastName
+            address1
+            address2
+            company
+            city
+            province
+            country
+            countryCodeV2
+            zip
+            phone
+          }
+          shippingLines(first: 3) {
+            nodes {
+              title
+              code
+            }
+          }
+          lineItems(first: 30) {
+            nodes {
+              title
+              variantTitle
+              quantity
+              sku
+              image {
+                url
+              }
+              product {
+                legacyResourceId
+              }
+            }
+          }
+        }
+      }
+    }
+  `;
+
+  try {
+    const gqlRes = await shopifyAdminFetch<{
+      data?: {
+        orders?: {
+          nodes?: Array<{
+            legacyResourceId: string;
+            name?: string;
+            createdAt?: string;
+            cancelledAt?: string | null;
+            email?: string | null;
+            phone?: string | null;
+            shippingAddress?: GraphQLAddressNode | null;
+            billingAddress?: GraphQLAddressNode | null;
+            shippingLines?: { nodes?: Array<{ title?: string; code?: string }> };
+            lineItems?: {
+              nodes?: Array<{
+                title?: string;
+                variantTitle?: string | null;
+                quantity?: number;
+                sku?: string | null;
+                image?: { url?: string | null } | null;
+                product?: { legacyResourceId?: string | null } | null;
+              }>;
+            };
+          }>;
+        };
+      };
+      errors?: Array<{ message?: string }>;
+    }>(store, '/graphql.json', {
+      method: 'POST',
+      body: JSON.stringify({ query })
+    });
+
+    if (!gqlRes.data?.orders?.nodes) {
+      return null;
+    }
+
+    return gqlRes.data.orders.nodes
+      .filter((n) => !n.cancelledAt)
+      .map((n) => ({
+        id: n.legacyResourceId,
+        name: n.name,
+        email: n.email || null,
+        phone: n.phone || null,
+        created_at: n.createdAt,
+        shipping_address: mapGraphQLAddress(n.shippingAddress),
+        billing_address: mapGraphQLAddress(n.billingAddress),
+        shipping_lines: n.shippingLines?.nodes || [],
+        line_items: (n.lineItems?.nodes || []).map((li) => ({
+          product_id: li.product?.legacyResourceId || null,
+          title: li.title || 'Producto',
+          variant_title: li.variantTitle || null,
+          sku: li.sku || null,
+          quantity: li.quantity || 1,
+          image_url: li.image?.url || null
+        }))
+      }));
+  } catch {
+    return null;
+  }
+}
+
 export async function syncRecentOrdersFromShopify(
   storeId: string
-): Promise<{ imported: number; skipped: number; mode: 'LIVE' | 'DEMO' }> {
+): Promise<{
+  imported: number;
+  skipped: number;
+  failed: number;
+  totalFound: number;
+  firstError?: string;
+  mode: 'LIVE' | 'DEMO';
+}> {
   const store = await getShopifyStoreById(storeId);
   if (!store) throw new Error('Loja Shopify não encontrada.');
 
@@ -301,21 +482,60 @@ export async function syncRecentOrdersFromShopify(
     return {
       imported: result.created ? 1 : 0,
       skipped: result.created ? 0 : 1,
+      failed: 0,
+      totalFound: 1,
       mode: 'DEMO'
     };
   }
 
-  const data = await shopifyAdminFetch<{ orders: ShopifyOrderPayload[] }>(
-    store,
-    '/orders.json?status=open&fulfillment_status=unfulfilled&limit=50'
-  );
+  // 1. Primary fast fetch via Shopify GraphQL Admin API (includes images in 1 call & supports fulfillment_status:unfulfilled across open + archived)
+  const mergedById = new Map<string, ShopifyOrderPayload>();
+  const gqlOrders = await fetchUnfulfilledOrdersViaGraphQL(store);
+  if (gqlOrders) {
+    for (const o of gqlOrders) {
+      mergedById.set(String(o.id), o);
+    }
+  }
+
+  // 2. Fallback / complement via REST status=any&limit=250 (fixes REST fulfillment_status=unshipped vs unfulfilled filter quirk)
+  if (!gqlOrders || mergedById.size <= 1) {
+    try {
+      const restData = await shopifyAdminFetch<{ orders: ShopifyOrderPayload[] }>(
+        store,
+        '/orders.json?status=any&limit=250'
+      );
+      for (const o of restData.orders || []) {
+        const isCancelled = Boolean(o.cancelled_at);
+        const fs = (o.fulfillment_status || '').toLowerCase();
+        const isUnfulfilledOrPartial = !fs || fs === 'partial' || fs === 'unshipped' || fs === 'unfulfilled';
+        if (!isCancelled && isUnfulfilledOrPartial && !mergedById.has(String(o.id))) {
+          mergedById.set(String(o.id), o);
+        }
+      }
+    } catch (err) {
+      if (mergedById.size === 0) throw err;
+    }
+  }
+
+  const allUnfulfilled = Array.from(mergedById.values());
+  const imageCache = new Map<string, string | null>();
 
   let imported = 0;
   let skipped = 0;
-  for (const order of data.orders || []) {
-    const res = await importShopifyOrderPayload(store, order);
-    if (res.created) imported++;
-    else skipped++;
+  let failed = 0;
+  let firstError: string | undefined;
+
+  for (const order of allUnfulfilled) {
+    try {
+      const res = await importShopifyOrderPayload(store, order, imageCache);
+      if (res.created) imported++;
+      else skipped++;
+    } catch (err) {
+      failed++;
+      if (!firstError) {
+        firstError = err instanceof Error ? err.message : 'Erro ao importar pedido';
+      }
+    }
   }
 
   await db.execute({
@@ -323,7 +543,14 @@ export async function syncRecentOrdersFromShopify(
     args: [nowIso, store.id]
   });
 
-  return { imported, skipped, mode: 'LIVE' };
+  return {
+    imported,
+    skipped,
+    failed,
+    totalFound: allUnfulfilled.length,
+    firstError,
+    mode: 'LIVE'
+  };
 }
 
 /**
