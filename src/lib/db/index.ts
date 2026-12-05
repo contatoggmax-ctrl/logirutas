@@ -99,6 +99,10 @@ const SCHEMA_STATEMENTS = [
     webhooks_registered INTEGER NOT NULL DEFAULT 0,
     api_version TEXT NOT NULL DEFAULT '2025-01',
     default_shipping_model_id TEXT,
+    default_product_id TEXT,
+    default_variant_label TEXT,
+    default_partner_handoff INTEGER NOT NULL DEFAULT 0,
+    default_absent_retry INTEGER NOT NULL DEFAULT 0,
     rate_mappings_json TEXT NOT NULL DEFAULT '[]',
     is_active INTEGER NOT NULL DEFAULT 1,
     last_sync_at TEXT,
@@ -213,7 +217,11 @@ export async function getDb(): Promise<Client> {
         'ALTER TABLE shopify_stores ADD COLUMN client_id TEXT',
         'ALTER TABLE shopify_stores ADD COLUMN client_secret TEXT',
         'ALTER TABLE shopify_stores ADD COLUMN webhooks_registered INTEGER NOT NULL DEFAULT 0',
-        'ALTER TABLE products ADD COLUMN shopify_store_id TEXT'
+        'ALTER TABLE products ADD COLUMN shopify_store_id TEXT',
+        'ALTER TABLE shopify_stores ADD COLUMN default_product_id TEXT',
+        'ALTER TABLE shopify_stores ADD COLUMN default_variant_label TEXT',
+        'ALTER TABLE shopify_stores ADD COLUMN default_partner_handoff INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE shopify_stores ADD COLUMN default_absent_retry INTEGER NOT NULL DEFAULT 0'
       ];
       for (const alt of alterStatements) {
         try {

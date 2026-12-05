@@ -23,6 +23,7 @@ import { formatDateTimePt } from '@/lib/utils/dates';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminStore } from '@/components/admin/AdminStoreContext';
+import { StoreBulkPresetPanel } from '@/components/admin/StoreBulkPresetPanel';
 
 interface Metrics {
   totalActive: number;
@@ -37,7 +38,7 @@ interface Metrics {
 
 export default function AdminDashboardPage() {
   const { toast } = useToast();
-  const { selectedStoreId, selectedStore, loadingStores, syncVersion } = useAdminStore();
+  const { selectedStoreId, selectedStore, loadingStores, syncVersion, refreshStores } = useAdminStore();
 
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [metrics, setMetrics] = useState<Metrics>({
@@ -355,6 +356,19 @@ export default function AdminDashboardPage() {
           </span>
         </div>
       </div>
+
+      {/* Per-Store Presets & Bulk Edit */}
+      {selectedStore && (
+        <StoreBulkPresetPanel
+          store={selectedStore}
+          shippingModels={shippingModels}
+          selectedIds={selectedIds}
+          onApplied={() => {
+            refreshStores();
+            fetchDashboard();
+          }}
+        />
+      )}
 
       {/* Pending Shopify Callout */}
       {metrics.pendingShopifyApproval > 0 && (

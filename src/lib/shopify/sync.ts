@@ -3,6 +3,7 @@ import { getDb } from '@/lib/db';
 import {
   generateUniqueTrackingCode,
   getPortalSettings,
+  getProductById,
   getShipmentById,
   getShippingModelById,
   getShopifyStoreById,
@@ -81,6 +82,11 @@ async function resolveShippingModelForOrder(
     }
   }
 
+  if (store.defaultShippingModelId) {
+    const def = allModels.find((m) => m.id === store.defaultShippingModelId);
+    if (def) return def.id;
+  }
+
   if (lowerTitle.includes('24') || lowerTitle.includes('48') || lowerTitle.includes('express') || lowerTitle.includes('rápid')) {
     const exp = allModels.find((m) => m.isExpress);
     if (exp) return exp.id;
@@ -88,11 +94,6 @@ async function resolveShippingModelForOrder(
   if (lowerTitle.includes('15') || lowerTitle.includes('internacional')) {
     const ext = allModels.find((m) => m.maxValue >= 12);
     if (ext) return ext.id;
-  }
-
-  if (store.defaultShippingModelId) {
-    const def = allModels.find((m) => m.id === store.defaultShippingModelId);
-    if (def) return def.id;
   }
 
   return allModels[0]?.id || 'sla-express-24-48';
@@ -153,8 +154,8 @@ export async function importShopifyOrderPayload(
 
   const nowIso = new Date().toISOString();
   const orderCreatedIso = order.created_at ? new Date(order.created_at).toISOString() : nowIso;
-  const partnerHandoffEnabled = Boolean(model.partnerHandoffDefault);
-  const absentRetryEnabled = Boolean(model.absentRetryDefault);
+  const partnerHandoffEnabled = Boolean(store.defaultPartnerHandoff || model.partnerHandoffDefault);
+  const absentRetryEnabled = Boolean(store.defaultAbsentRetry || model.absentRetryDefault);
   const { estimatedMin, estimatedMax } = calculateEstimatedDelivery(nowIso, model, {
     partnerHandoffEnabled,
     absentRetryEnabled
@@ -199,61 +200,23 @@ export async function importShopifyOrderPayload(
     ]
   });
 
+  // Check if this store has a preset default product configured for all incoming orders
+  const presetProduct = store.defaultProductId
+    ? await getProductById(store.defaultProductId)
+    : null;
+
   // Upsert / attach line items & catalog products
   const lineItems = order.line_items && order.line_items.length > 0
     ? order.line_items
     : [{ title: 'Producto de Pedido Online', quantity: 1 }];
 
-  for (const li of lineItems) {
-    const shopifyProdId = li.product_id ? String(li.product_id) : null;
-    const prodTitle = li.title || 'Producto';
-    let productId: string | null = null;
-    let imageUrl: string | null = li.image_url || null;
-
-    if (shopifyProdId) {
-      const foundProd = await db.execute({
-        sql: `SELECT id, image_url, shopify_store_id FROM products WHERE shopify_product_id = ? LIMIT 1`,
-        args: [shopifyProdId]
-      });
-      if (foundProd.rows.length > 0) {
-        productId = String(foundProd.rows[0].id);
-        imageUrl = imageUrl || (foundProd.rows[0].image_url ? String(foundProd.rows[0].image_url) : null);
-        if (!foundProd.rows[0].shopify_store_id) {
-          await db.execute({
-            sql: `UPDATE products SET shopify_store_id = ?, image_url = COALESCE(?, image_url) WHERE id = ?`,
-            args: [store.id, imageUrl, productId]
-          });
-        }
-      } else {
-        if (!imageUrl) {
-          if (imageCache && imageCache.has(shopifyProdId)) {
-            imageUrl = imageCache.get(shopifyProdId) || null;
-          } else {
-            imageUrl = await fetchShopifyProductPrimaryImage(store, shopifyProdId);
-            if (imageCache) imageCache.set(shopifyProdId, imageUrl);
-          }
-        }
-        productId = crypto.randomUUID();
-        await db.execute({
-          sql: `INSERT INTO products (
-            id, shopify_store_id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
-            variants_json, is_active, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
-          args: [
-            productId,
-            store.id,
-            shopifyProdId,
-            prodTitle,
-            `[Shopify] ${prodTitle}`,
-            li.sku || null,
-            imageUrl,
-            JSON.stringify(li.variant_title ? [li.variant_title] : []),
-            nowIso,
-            nowIso
-          ]
-        });
-      }
-    }
+  if (presetProduct) {
+    const totalQty = lineItems.reduce((acc, li) => acc + Math.max(1, Number(li.quantity || 1)), 0);
+    const chosenVariant =
+      store.defaultVariantLabel ||
+      lineItems[0]?.variant_title ||
+      presetProduct.variants[0] ||
+      null;
 
     await db.execute({
       sql: `INSERT INTO shipment_items (
@@ -262,13 +225,80 @@ export async function importShopifyOrderPayload(
       args: [
         crypto.randomUUID(),
         shipmentId,
-        productId,
-        prodTitle,
-        imageUrl,
-        li.variant_title || null,
-        Number(li.quantity || 1)
+        presetProduct.id,
+        presetProduct.nameEs,
+        presetProduct.imageUrl,
+        chosenVariant,
+        totalQty || 1
       ]
     });
+  } else {
+    for (const li of lineItems) {
+      const shopifyProdId = li.product_id ? String(li.product_id) : null;
+      const prodTitle = li.title || 'Producto';
+      let productId: string | null = null;
+      let imageUrl: string | null = li.image_url || null;
+
+      if (shopifyProdId) {
+        const foundProd = await db.execute({
+          sql: `SELECT id, image_url, shopify_store_id FROM products WHERE shopify_product_id = ? LIMIT 1`,
+          args: [shopifyProdId]
+        });
+        if (foundProd.rows.length > 0) {
+          productId = String(foundProd.rows[0].id);
+          imageUrl = imageUrl || (foundProd.rows[0].image_url ? String(foundProd.rows[0].image_url) : null);
+          if (!foundProd.rows[0].shopify_store_id) {
+            await db.execute({
+              sql: `UPDATE products SET shopify_store_id = ?, image_url = COALESCE(?, image_url) WHERE id = ?`,
+              args: [store.id, imageUrl, productId]
+            });
+          }
+        } else {
+          if (!imageUrl) {
+            if (imageCache && imageCache.has(shopifyProdId)) {
+              imageUrl = imageCache.get(shopifyProdId) || null;
+            } else {
+              imageUrl = await fetchShopifyProductPrimaryImage(store, shopifyProdId);
+              if (imageCache) imageCache.set(shopifyProdId, imageUrl);
+            }
+          }
+          productId = crypto.randomUUID();
+          await db.execute({
+            sql: `INSERT INTO products (
+              id, shopify_store_id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
+              variants_json, is_active, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)`,
+            args: [
+              productId,
+              store.id,
+              shopifyProdId,
+              prodTitle,
+              `[Shopify] ${prodTitle}`,
+              li.sku || null,
+              imageUrl,
+              JSON.stringify(li.variant_title ? [li.variant_title] : []),
+              nowIso,
+              nowIso
+            ]
+          });
+        }
+      }
+
+      await db.execute({
+        sql: `INSERT INTO shipment_items (
+          id, shipment_id, product_id, product_name_es_snapshot, product_image_snapshot, variant_label, quantity
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+        args: [
+          crypto.randomUUID(),
+          shipmentId,
+          productId,
+          prodTitle,
+          imageUrl,
+          li.variant_title || null,
+          Number(li.quantity || 1)
+        ]
+      });
+    }
   }
 
   // Create initial PREPARING timeline event

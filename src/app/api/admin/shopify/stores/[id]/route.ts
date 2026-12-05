@@ -27,6 +27,23 @@ export async function PATCH(
         ? String(body.clientSecret).trim()
         : existing.clientSecret;
 
+    const nextDefaultProductId =
+      body.defaultProductId !== undefined
+        ? String(body.defaultProductId || '').trim() || null
+        : existing.defaultProductId;
+    const nextDefaultVariantLabel =
+      body.defaultVariantLabel !== undefined
+        ? String(body.defaultVariantLabel || '').trim() || null
+        : existing.defaultVariantLabel;
+    const nextDefaultPartnerHandoff =
+      typeof body.defaultPartnerHandoff === 'boolean'
+        ? body.defaultPartnerHandoff
+        : existing.defaultPartnerHandoff;
+    const nextDefaultAbsentRetry =
+      typeof body.defaultAbsentRetry === 'boolean'
+        ? body.defaultAbsentRetry
+        : existing.defaultAbsentRetry;
+
     await db.execute({
       sql: `UPDATE shopify_stores
             SET store_label = ?,
@@ -37,6 +54,10 @@ export async function PATCH(
                 client_secret = ?,
                 webhook_secret = ?,
                 default_shipping_model_id = ?,
+                default_product_id = ?,
+                default_variant_label = ?,
+                default_partner_handoff = ?,
+                default_absent_retry = ?,
                 rate_mappings_json = ?,
                 is_active = ?
             WHERE id = ?`,
@@ -53,6 +74,10 @@ export async function PATCH(
         body.defaultShippingModelId !== undefined
           ? body.defaultShippingModelId
           : existing.defaultShippingModelId,
+        nextDefaultProductId,
+        nextDefaultVariantLabel,
+        nextDefaultPartnerHandoff ? 1 : 0,
+        nextDefaultAbsentRetry ? 1 : 0,
         body.rateMappings
           ? JSON.stringify(body.rateMappings)
           : JSON.stringify(existing.rateMappings),

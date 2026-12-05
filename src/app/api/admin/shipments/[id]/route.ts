@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { createUuid, getPortalSettings, getShipmentById } from '@/lib/db/queries';
+import { createUuid, getPortalSettings, getProductById, getShipmentById } from '@/lib/db/queries';
 import { buildStatusTemplateEs, STATUS_METADATA } from '@/lib/constants/statuses';
 import {
   cancelSupersededScheduledEvents,
@@ -381,6 +381,47 @@ export async function PATCH(
     });
 
     await recomputeShipmentEstimatedDates(shipment.id);
+
+    // Optional: update linked customer product(s) if body.items was sent
+    if (Array.isArray(body.items) && body.items.length > 0) {
+      await db.execute({
+        sql: 'DELETE FROM shipment_items WHERE shipment_id = ?',
+        args: [shipment.id]
+      });
+
+      for (const rawItem of body.items) {
+        const prodId = rawItem.productId ? String(rawItem.productId).trim() : null;
+        const catalogProd = prodId ? await getProductById(prodId) : null;
+        const finalNameEs =
+          (rawItem.productNameEs ? String(rawItem.productNameEs).trim() : '') ||
+          catalogProd?.nameEs ||
+          'Producto de Pedido Online';
+        const finalImg =
+          rawItem.productImageUrl !== undefined
+            ? String(rawItem.productImageUrl || '').trim() || catalogProd?.imageUrl || null
+            : catalogProd?.imageUrl || null;
+        const finalVariant =
+          rawItem.variantLabel !== undefined
+            ? String(rawItem.variantLabel || '').trim() || null
+            : null;
+        const finalQty = Math.max(1, Number(rawItem.quantity || 1));
+
+        await db.execute({
+          sql: `INSERT INTO shipment_items (
+            id, shipment_id, product_id, product_name_es_snapshot, product_image_snapshot, variant_label, quantity
+          ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          args: [
+            createUuid(),
+            shipment.id,
+            catalogProd ? catalogProd.id : prodId,
+            finalNameEs,
+            finalImg,
+            finalVariant,
+            finalQty
+          ]
+        });
+      }
+    }
 
     const flagsChanged =
       typeof body.autoProgression === 'boolean' ||

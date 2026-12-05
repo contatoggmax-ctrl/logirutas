@@ -36,6 +36,7 @@ import {
 import { renderCustomerMessageEs } from '@/lib/utils/privacy';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
+import { ShipmentItemsEditor } from '@/components/admin/ShipmentItemsEditor';
 
 export default function AdminShipmentDetailPage() {
   const params = useParams<{ id: string }>();
@@ -877,31 +878,8 @@ export default function AdminShipmentDetailPage() {
             </div>
           </div>
 
-          {/* Linked Products */}
-          <div className="bg-white rounded-2xl border border-slate-200 p-5 space-y-3">
-            <h3 className="font-bold text-sm text-slate-900">Produtos Vinculados</h3>
-            <div className="space-y-2.5">
-              {(shipment.items || []).map((it) => (
-                <div key={it.id} className="flex items-center gap-3 p-2 rounded-xl bg-slate-50">
-                  {it.productImageSnapshot && (
-                    <img
-                      src={it.productImageSnapshot}
-                      alt={it.productNameEsSnapshot}
-                      className="w-12 h-12 rounded-lg object-cover border border-slate-200 bg-white shrink-0"
-                    />
-                  )}
-                  <div className="min-w-0">
-                    <p className="text-xs font-bold text-slate-900 line-clamp-2">
-                      {it.quantity}x {it.productNameEsSnapshot}
-                    </p>
-                    {it.variantLabel && (
-                      <p className="text-[11px] text-slate-500">{it.variantLabel}</p>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
+          {/* Linked Products (editable per customer) */}
+          <ShipmentItemsEditor shipment={shipment} onSaved={(s) => setShipment(s)} />
 
           <button
             onClick={handleDeleteShipment}

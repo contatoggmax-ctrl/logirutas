@@ -92,6 +92,10 @@ export interface ShopifyStore {
   webhooksRegistered: boolean;
   apiVersion: string;
   defaultShippingModelId: string | null;
+  defaultProductId: string | null;
+  defaultVariantLabel: string | null;
+  defaultPartnerHandoff: boolean;
+  defaultAbsentRetry: boolean;
   rateMappings: RateMappingRule[];
   isActive: boolean;
   lastSyncAt: string | null;
