@@ -6,7 +6,8 @@ import {
   cleanShopDomain,
   isValidShopifyDomain,
   resolveAppCredentials,
-  SHOPIFY_OAUTH_SCOPES
+  SHOPIFY_OAUTH_SCOPES,
+  verifyShopifyOAuthQueryHmac
 } from '@/lib/shopify/client';
 
 function resolveRequestOrigin(req: NextRequest): string {
@@ -24,15 +25,9 @@ function resolveRequestOrigin(req: NextRequest): string {
 export async function GET(req: NextRequest) {
   const origin = resolveRequestOrigin(req);
 
-  // Ensure only authenticated admin can start OAuth installation
-  const sessionToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;
-  const session = await verifySessionToken(sessionToken);
-  if (!session) {
-    return NextResponse.redirect(new URL('/admin/login', origin));
-  }
-
   const storeId = req.nextUrl.searchParams.get('storeId')?.trim() || '';
   const shopParam = req.nextUrl.searchParams.get('shop')?.trim() || '';
+  const hmacParam = req.nextUrl.searchParams.get('hmac')?.trim() || '';
 
   const store = storeId
     ? await getShopifyStoreById(storeId)
@@ -40,10 +35,28 @@ export async function GET(req: NextRequest) {
       ? await getShopifyStoreByDomain(shopParam)
       : null;
 
+  const sessionToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;
+  const session = await verifySessionToken(sessionToken);
+
+  const creds = store ? resolveAppCredentials(store) : resolveAppCredentials(null);
+  const validShopifyLaunch =
+    Boolean(shopParam && hmacParam && creds) &&
+    verifyShopifyOAuthQueryHmac(req.nextUrl.searchParams, creds!.clientSecret);
+
+  // Allow either an authenticated admin OR a cryptographically signed Shopify "Install app" launch
+  if (!session && !validShopifyLaunch) {
+    return NextResponse.redirect(new URL('/admin/login', origin));
+  }
+
   if (!store) {
     const back = new URL('/admin/shopify', origin);
     back.searchParams.set('oauth', 'error');
-    back.searchParams.set('message', 'Loja Shopify não encontrada para iniciar o OAuth.');
+    back.searchParams.set(
+      'message',
+      shopParam
+        ? `Cadastre primeiro o domínio ${cleanShopDomain(shopParam)} em /admin/shopify antes de instalar.`
+        : 'Loja Shopify não encontrada para iniciar o OAuth.'
+    );
     return NextResponse.redirect(back);
   }
 
@@ -58,7 +71,6 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(back);
   }
 
-  const creds = resolveAppCredentials(store);
   if (!creds) {
     const back = new URL('/admin/shopify', origin);
     back.searchParams.set('oauth', 'error');

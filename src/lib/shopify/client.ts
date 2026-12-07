@@ -27,11 +27,16 @@ function getRefreshLocks() {
 }
 
 export function cleanShopDomain(domain: string): string {
-  return domain
-    .trim()
-    .toLowerCase()
-    .replace(/^https?:\/\//, '')
-    .replace(/\/.*$/, '');
+  const raw = domain.trim().toLowerCase();
+  const adminMatch = raw.match(/admin\.shopify\.com\/store\/([a-z0-9-]+)/);
+  if (adminMatch?.[1]) {
+    return `${adminMatch[1]}.myshopify.com`;
+  }
+  const clean = raw.replace(/^https?:\/\//, '').replace(/\/.*$/, '');
+  if (clean && !clean.includes('.')) {
+    return `${clean}.myshopify.com`;
+  }
+  return clean;
 }
 
 export function isValidShopifyDomain(domain: string): boolean {

@@ -745,6 +745,11 @@ export default function AdminShopifyHubPage() {
                       )}
                     </div>
                     <p className="text-xs font-mono text-slate-500">{st.shopDomain}</p>
+                    {st.clientId && (
+                      <p className="text-[10px] font-mono text-slate-400 mt-0.5">
+                        Client ID: {st.clientId.slice(0, 8)}...{st.clientId.slice(-6)}
+                      </p>
+                    )}
                   </div>
                 </div>
 
