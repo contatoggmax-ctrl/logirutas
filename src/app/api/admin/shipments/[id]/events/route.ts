@@ -7,6 +7,7 @@ import {
 } from '@/lib/automation/engine';
 import { fromCountryDatetimeLocalValue } from '@/lib/utils/dates';
 import { sendShipmentUpdateEmail } from '@/lib/email/mailer';
+import { approveAndPushFulfillmentToShopify } from '@/lib/shopify/sync';
 import { ShipmentStatus } from '@/lib/types';
 
 export async function POST(
@@ -84,6 +85,23 @@ export async function POST(
 
     await cancelSupersededScheduledEvents(shipment.id, statusCode);
     await recomputeShipmentEstimatedDates(shipment.id);
+
+    const origin = new URL(req.url).origin;
+    const hasRealShopifyFulfillment =
+      shipment.shopifyFulfillmentId &&
+      !shipment.shopifyFulfillmentId.startsWith('local_') &&
+      !shipment.shopifyFulfillmentId.startsWith('synced_') &&
+      !shipment.shopifyFulfillmentId.startsWith('demo_');
+
+    if (
+      statusCode !== 'PREPARING' &&
+      shipment.shopifyStoreId &&
+      shipment.shopifyOrderId &&
+      !hasRealShopifyFulfillment
+    ) {
+      await approveAndPushFulfillmentToShopify(shipment.id, origin, false).catch(() => {});
+    }
+
     await sendShipmentUpdateEmail({
       shipmentId: shipment.id,
       statusCode,

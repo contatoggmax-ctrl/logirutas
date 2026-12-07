@@ -1,7 +1,12 @@
 import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { SESSION_COOKIE_NAME, verifySessionToken } from '@/lib/auth-edge';
-import { getShopifyStoreByDomain, getShopifyStoreById } from '@/lib/db/queries';
+import { getDb } from '@/lib/db';
+import {
+  getShopifyStoreByDomain,
+  getShopifyStoreById,
+  listShopifyStores
+} from '@/lib/db/queries';
 import {
   cleanShopDomain,
   isValidShopifyDomain,
@@ -9,6 +14,7 @@ import {
   SHOPIFY_OAUTH_SCOPES,
   verifyShopifyOAuthQueryHmac
 } from '@/lib/shopify/client';
+import { ShopifyStore } from '@/lib/types';
 
 function resolveRequestOrigin(req: NextRequest): string {
   const proto =
@@ -22,6 +28,15 @@ function resolveRequestOrigin(req: NextRequest): string {
   return `${proto}://${host}`.replace(/\/$/, '');
 }
 
+function buildSignedOAuthState(nonce: string, storeId: string): string {
+  const ts = String(Date.now());
+  const secret =
+    process.env.AUTH_SECRET || 'latam-tracker-default-dev-secret-change-in-production-2026';
+  const payload = `${nonce}.${storeId}.${ts}`;
+  const sig = crypto.createHmac('sha256', secret).update(payload, 'utf8').digest('hex').slice(0, 24);
+  return `${payload}.${sig}`;
+}
+
 export async function GET(req: NextRequest) {
   const origin = resolveRequestOrigin(req);
 
@@ -29,22 +44,54 @@ export async function GET(req: NextRequest) {
   const shopParam = req.nextUrl.searchParams.get('shop')?.trim() || '';
   const hmacParam = req.nextUrl.searchParams.get('hmac')?.trim() || '';
 
-  const store = storeId
+  let store: ShopifyStore | null = storeId
     ? await getShopifyStoreById(storeId)
     : shopParam
       ? await getShopifyStoreByDomain(shopParam)
       : null;
 
+  let matchedByHmacLaunch = false;
+
+  // If Shopify launched "Install app" with ?shop=REAL-ID.myshopify.com&hmac=..., match against saved store Client Secrets
+  // and auto-correct shop_domain if the user had typed e.g. mochidad.myshopify.com instead of Shopify's internal code!
+  if (shopParam && hmacParam) {
+    if (store) {
+      const stCreds = resolveAppCredentials(store);
+      if (stCreds && verifyShopifyOAuthQueryHmac(req.nextUrl.searchParams, stCreds.clientSecret)) {
+        matchedByHmacLaunch = true;
+      }
+    }
+
+    if (!store || !matchedByHmacLaunch) {
+      const allStores = await listShopifyStores();
+      for (const candidate of allStores) {
+        const cCreds = resolveAppCredentials(candidate);
+        if (
+          cCreds &&
+          verifyShopifyOAuthQueryHmac(req.nextUrl.searchParams, cCreds.clientSecret)
+        ) {
+          const trueDomain = cleanShopDomain(shopParam);
+          if (isValidShopifyDomain(trueDomain) && candidate.shopDomain !== trueDomain) {
+            const db = await getDb();
+            await db
+              .execute({
+                sql: 'UPDATE shopify_stores SET shop_domain = ? WHERE id = ?',
+                args: [trueDomain, candidate.id]
+              })
+              .catch(() => {});
+          }
+          store = (await getShopifyStoreById(candidate.id)) || candidate;
+          matchedByHmacLaunch = true;
+          break;
+        }
+      }
+    }
+  }
+
   const sessionToken = req.cookies.get(SESSION_COOKIE_NAME)?.value;
   const session = await verifySessionToken(sessionToken);
 
-  const creds = store ? resolveAppCredentials(store) : resolveAppCredentials(null);
-  const validShopifyLaunch =
-    Boolean(shopParam && hmacParam && creds) &&
-    verifyShopifyOAuthQueryHmac(req.nextUrl.searchParams, creds!.clientSecret);
-
-  // Allow either an authenticated admin OR a cryptographically signed Shopify "Install app" launch
-  if (!session && !validShopifyLaunch) {
+  if (!session && !matchedByHmacLaunch) {
     return NextResponse.redirect(new URL('/admin/login', origin));
   }
 
@@ -54,13 +101,13 @@ export async function GET(req: NextRequest) {
     back.searchParams.set(
       'message',
       shopParam
-        ? `Cadastre primeiro o domínio ${cleanShopDomain(shopParam)} em /admin/shopify antes de instalar.`
+        ? `Cadastre primeiro a loja (com o Client ID e Client Secret do app) em /admin/shopify e depois clique em Install app.`
         : 'Loja Shopify não encontrada para iniciar o OAuth.'
     );
     return NextResponse.redirect(back);
   }
 
-  const shop = cleanShopDomain(store.shopDomain);
+  const shop = matchedByHmacLaunch && shopParam ? cleanShopDomain(shopParam) : cleanShopDomain(store.shopDomain);
   if (!isValidShopifyDomain(shop)) {
     const back = new URL('/admin/shopify', origin);
     back.searchParams.set('oauth', 'error');
@@ -71,18 +118,19 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(back);
   }
 
+  const creds = resolveAppCredentials(store);
   if (!creds) {
     const back = new URL('/admin/shopify', origin);
     back.searchParams.set('oauth', 'error');
     back.searchParams.set(
       'message',
-      'Informe o Client ID e Client Secret da Shopify (no formulário da loja ou no .env).'
+      'Informe o Client ID e Client Secret da Shopify no cadastro da loja.'
     );
     return NextResponse.redirect(back);
   }
 
-  const nonce = crypto.randomBytes(16).toString('hex');
-  const state = `${nonce}.${store.id}`;
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const state = buildSignedOAuthState(nonce, store.id);
   const redirectUri = `${origin}/api/shopify/callback`;
 
   const authUrl = new URL(`https://${shop}/admin/oauth/authorize`);
@@ -97,7 +145,7 @@ export async function GET(req: NextRequest) {
     sameSite: 'lax',
     secure: origin.startsWith('https://'),
     path: '/',
-    maxAge: 60 * 15
+    maxAge: 60 * 20
   });
 
   return res;

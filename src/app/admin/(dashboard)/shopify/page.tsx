@@ -146,8 +146,7 @@ export default function AdminShopifyHubPage() {
     setShowForm(true);
   };
 
-  const handleSaveStore = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const saveStoreInternal = async (skipOAuthRedirect: boolean) => {
     setSavingForm(true);
     try {
       const url = editingId
@@ -164,7 +163,7 @@ export default function AdminShopifyHubPage() {
 
       const payload: Record<string, unknown> = {
         storeLabel,
-        shopDomain,
+        shopDomain: shopDomain.trim() || `${storeLabel.trim().toLowerCase().replace(/[^a-z0-9]/g, '') || 'loja'}.myshopify.com`,
         defaultCountry,
         clientId: clientId.trim() || null,
         clientSecret: clientSecret.trim() || null,
@@ -204,7 +203,7 @@ export default function AdminShopifyHubPage() {
       const savedStore: ShopifyStore = data.store;
 
       // Redirect straight to Shopify OAuth screen if OAuth mode was chosen and store needs authorization
-      if (authMode === 'OAUTH') {
+      if (authMode === 'OAUTH' && !skipOAuthRedirect) {
         const needsOAuth =
           savedStore.accessToken === 'PENDING_OAUTH' ||
           savedStore.accessToken.startsWith('shpat_demo');
@@ -222,13 +221,25 @@ export default function AdminShopifyHubPage() {
           .catch(() => {});
       }
 
-      toast(editingId ? 'Loja atualizada!' : 'Loja Shopify salva!', 'success');
+      toast(
+        skipOAuthRedirect
+          ? 'Credenciais salvas! Agora clique em "Install app" lá no Dev Dashboard da Shopify para conectar automaticamente.'
+          : editingId
+            ? 'Loja atualizada!'
+            : 'Loja Shopify salva!',
+        'success'
+      );
       setShowForm(false);
       loadStores();
       refreshGlobalStores();
     } finally {
       setSavingForm(false);
     }
+  };
+
+  const handleSaveStore = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await saveStoreInternal(false);
   };
 
   const handleAuthorizeOAuthNow = (st: ShopifyStore) => {
@@ -690,6 +701,16 @@ export default function AdminShopifyHubPage() {
             >
               Cancelar
             </button>
+            {authMode === 'OAUTH' && (
+              <button
+                type="button"
+                disabled={savingForm}
+                onClick={() => saveStoreInternal(true)}
+                className="inline-flex items-center gap-2 rounded-xl border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 text-xs font-bold px-4 py-2.5 cursor-pointer disabled:opacity-50"
+              >
+                Salvar p/ Instalar via Dev Dashboard
+              </button>
+            )}
             <button
               type="submit"
               disabled={savingForm}

@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { getPortalSettings, getShopifyStoreByDomain, getShopifyStoreById } from '@/lib/db/queries';
@@ -21,6 +22,27 @@ function resolveRequestOrigin(req: NextRequest): string {
     req.headers.get('host')?.trim() ||
     req.nextUrl.host;
   return `${proto}://${host}`.replace(/\/$/, '');
+}
+
+function verifySignedOAuthState(state: string): { valid: boolean; storeId: string } {
+  const parts = state.split('.');
+  if (parts.length === 4) {
+    const [nonce, storeId, tsStr, sig] = parts;
+    const ts = Number(tsStr);
+    if (!nonce || !storeId || !Number.isFinite(ts) || Date.now() - ts > 25 * 60 * 1000) {
+      return { valid: false, storeId: '' };
+    }
+    const secret =
+      process.env.AUTH_SECRET || 'latam-tracker-default-dev-secret-change-in-production-2026';
+    const expected = crypto
+      .createHmac('sha256', secret)
+      .update(`${nonce}.${storeId}.${tsStr}`, 'utf8')
+      .digest('hex')
+      .slice(0, 24);
+    return { valid: sig === expected, storeId };
+  }
+  const dotIdx = state.indexOf('.');
+  return { valid: false, storeId: dotIdx > 0 ? state.slice(dotIdx + 1) : '' };
 }
 
 function redirectToAdminShopify(origin: string, params: Record<string, string>): NextResponse {
@@ -49,10 +71,13 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    if (!cookieState || cookieState !== state) {
+    const signedCheck = verifySignedOAuthState(state);
+    const cookieMatches = Boolean(cookieState && cookieState === state);
+
+    if (!cookieMatches && !signedCheck.valid) {
       return redirectToAdminShopify(origin, {
         oauth: 'error',
-        message: 'Sessão de segurança OAuth expirada ou inválida (state mismatch). Tente novamente.'
+        message: 'Sessão OAuth expirada. Clique em Autorizar na Shopify novamente.'
       });
     }
 
@@ -64,11 +89,8 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const dotIdx = state.indexOf('.');
-    const storeIdFromState = dotIdx > 0 ? state.slice(dotIdx + 1) : '';
-
-    const store = storeIdFromState
-      ? await getShopifyStoreById(storeIdFromState)
+    const store = signedCheck.storeId
+      ? await getShopifyStoreById(signedCheck.storeId)
       : await getShopifyStoreByDomain(shop);
 
     if (!store) {
@@ -90,7 +112,7 @@ export async function GET(req: NextRequest) {
     if (!validHmac) {
       return redirectToAdminShopify(origin, {
         oauth: 'error',
-        message: 'Assinatura HMAC do callback da Shopify inválida. Verifique o Client Secret.'
+        message: 'Assinatura HMAC inválida. Confira se o Client Secret salvo na loja está correto.'
       });
     }
 
@@ -103,7 +125,9 @@ export async function GET(req: NextRequest) {
 
     const db = await getDb();
     const effectiveWebhookSecret =
-      store.webhookSecret && store.webhookSecret !== 'whsec_optional' && !store.webhookSecret.startsWith('whsec_demo')
+      store.webhookSecret &&
+      store.webhookSecret !== 'whsec_optional' &&
+      !store.webhookSecret.startsWith('whsec_demo')
         ? store.webhookSecret
         : creds.clientSecret;
 

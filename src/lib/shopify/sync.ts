@@ -1099,6 +1099,26 @@ export async function approveAndPushFulfillmentToShopify(
       );
     }
 
+    // Verify directly on Shopify that the order is now genuinely FULFILLED or PARTIALLY_FULFILLED
+    if (!fulfillmentId.startsWith('already_fulfilled_')) {
+      const verifyGql = await shopifyAdminFetch<{
+        data?: { order?: { displayFulfillmentStatus?: string } | null };
+      }>(store, '/graphql.json', {
+        method: 'POST',
+        body: JSON.stringify({
+          query: `query VerifyFulfilled($id: ID!) { order(id: $id) { displayFulfillmentStatus } }`,
+          variables: { id: gqlOrderGid }
+        })
+      }).catch(() => null);
+
+      const verifiedStatus = verifyGql?.data?.order?.displayFulfillmentStatus;
+      if (verifiedStatus && verifiedStatus === 'UNFULFILLED') {
+        throw new Error(
+          `A Shopify manteve o pedido como Não Processado (${verifiedStatus}). Verifique se o pedido possui estoque bloqueado por app 3PL.`
+        );
+      }
+    }
+
     await db.execute({
       sql: `UPDATE shipments
             SET shopify_sync_status = 'SYNCED',

@@ -164,7 +164,19 @@ export default function AdminDashboardPage() {
       if (!res.ok) {
         toast(data.error || 'Erro ao avançar etapa.', 'error');
       } else {
-        toast(`${s.trackingCode} → ${STATUS_METADATA[nextSt].shortPt}`, 'success');
+        if (data.shopifyPushWarning) {
+          toast(
+            `${s.trackingCode} → ${STATUS_METADATA[nextSt].shortPt} (Aviso Shopify: ${data.shopifyPushWarning})`,
+            'info'
+          );
+        } else {
+          toast(
+            s.shopifyOrderId
+              ? `${s.trackingCode} → ${STATUS_METADATA[nextSt].shortPt} (Processado na Shopify!)`
+              : `${s.trackingCode} → ${STATUS_METADATA[nextSt].shortPt}`,
+            'success'
+          );
+        }
         fetchDashboard();
       }
     } finally {
@@ -580,9 +592,19 @@ export default function AdminDashboardPage() {
                         )}
                         <span>·</span>
                         <span>{formatDateTimePt(s.createdAt).slice(0, 10)}</span>
+                        {s.shopifyOrderId &&
+                          s.shopifySyncStatus === 'SYNCED' &&
+                          s.shopifyFulfillmentId &&
+                          !s.shopifyFulfillmentId.startsWith('local_') &&
+                          !s.shopifyFulfillmentId.startsWith('synced_') &&
+                          !s.shopifyFulfillmentId.startsWith('demo_') && (
+                            <span className="text-[10px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 rounded">
+                              ✓ Processado Shopify
+                            </span>
+                          )}
                         {s.shopifySyncStatus === 'PENDING_APPROVAL' && (
                           <span className="text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 px-1.5 rounded">
-                            Pendente
+                            Não processado Shopify
                           </span>
                         )}
                         {s.shopifySyncStatus === 'SYNC_ERROR' && (

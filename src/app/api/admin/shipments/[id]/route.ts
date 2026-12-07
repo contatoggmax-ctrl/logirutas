@@ -11,6 +11,7 @@ import {
 } from '@/lib/automation/engine';
 import { formatFullDayEs } from '@/lib/utils/dates';
 import { sendShipmentUpdateEmail } from '@/lib/email/mailer';
+import { approveAndPushFulfillmentToShopify } from '@/lib/shopify/sync';
 import { ShipmentStatus } from '@/lib/types';
 
 export async function GET(
@@ -295,6 +296,24 @@ export async function PATCH(
       }
 
       await recomputeShipmentEstimatedDates(shipment.id);
+
+      // Automatically push fulfillment + tracking number to Shopify if not genuinely fulfilled on Shopify yet!
+      let shopifyPushWarning: string | null = null;
+      const hasRealShopifyFulfillment =
+        shipment.shopifyFulfillmentId &&
+        !shipment.shopifyFulfillmentId.startsWith('local_') &&
+        !shipment.shopifyFulfillmentId.startsWith('synced_') &&
+        !shipment.shopifyFulfillmentId.startsWith('demo_');
+
+      if (shipment.shopifyStoreId && shipment.shopifyOrderId && !hasRealShopifyFulfillment) {
+        try {
+          await approveAndPushFulfillmentToShopify(shipment.id, origin, false);
+        } catch (pushErr) {
+          shopifyPushWarning =
+            pushErr instanceof Error ? pushErr.message : 'Falha ao marcar como processado na Shopify.';
+        }
+      }
+
       await sendShipmentUpdateEmail({
         shipmentId: shipment.id,
         statusCode: nextStatus,
@@ -305,7 +324,7 @@ export async function PATCH(
       });
 
       const updated = await getShipmentById(shipment.id);
-      return NextResponse.json({ ok: true, shipment: updated });
+      return NextResponse.json({ ok: true, shipment: updated, shopifyPushWarning });
     }
 
     // Standard PATCH for updating fields & toggling contingency flags
