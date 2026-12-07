@@ -22,7 +22,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminStore } from '@/components/admin/AdminStoreContext';
 
 const REQUIRED_SCOPES_TEXT =
-  'read_orders, write_orders, read_products, read_fulfillments, write_fulfillments, read_merchant_managed_fulfillment_orders, write_merchant_managed_fulfillment_orders, read_assigned_fulfillment_orders, write_assigned_fulfillment_orders, read_third_party_fulfillment_orders, write_third_party_fulfillment_orders';
+  'read_orders, write_orders, read_products, read_locations, read_fulfillments, write_fulfillments, read_merchant_managed_fulfillment_orders, write_merchant_managed_fulfillment_orders, read_assigned_fulfillment_orders, write_assigned_fulfillment_orders, read_third_party_fulfillment_orders, write_third_party_fulfillment_orders';
 
 type AuthMode = 'OAUTH' | 'CLIENT_CREDENTIALS' | 'LEGACY_TOKEN';
 

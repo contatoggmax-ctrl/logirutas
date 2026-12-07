@@ -247,6 +247,14 @@ export async function getDb(): Promise<Client> {
           )
           WHERE shopify_store_id IS NULL AND shopify_product_id IS NOT NULL
         `);
+        // Reset any shipments that previously got synthetic 'synced_%' without a real Shopify fulfillment ID
+        await client.execute(`
+          UPDATE shipments
+          SET shopify_sync_status = 'PENDING_APPROVAL',
+              shopify_fulfillment_id = NULL
+          WHERE shopify_sync_status = 'SYNCED'
+            AND shopify_fulfillment_id LIKE 'synced_%'
+        `);
       } catch {
         // Ignore if empty
       }

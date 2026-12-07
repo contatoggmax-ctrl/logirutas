@@ -704,7 +704,7 @@ export default function AdminDashboardPage() {
 
                     <td className="py-3 pl-3 pr-4 align-middle whitespace-nowrap">
                       <div className="flex items-center justify-end gap-1">
-                        {needsApproval && (
+                        {needsApproval ? (
                           <>
                             <button
                               onClick={() => handleApproveShopify(s, false)}
@@ -725,7 +725,16 @@ export default function AdminDashboardPage() {
                               </button>
                             )}
                           </>
-                        )}
+                        ) : s.shopifyOrderId ? (
+                          <button
+                            onClick={() => handleApproveShopify(s, false)}
+                            disabled={busyId === s.id}
+                            title="Reenviar código de rastreio e marcar como Processado na Shopify"
+                            className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 cursor-pointer disabled:opacity-50"
+                          >
+                            <Send className="w-3.5 h-3.5" />
+                          </button>
+                        ) : null}
 
                         {nextSt && (
                           <button

@@ -15,6 +15,7 @@ import { calculateEstimatedDelivery } from '@/lib/utils/dates';
 import { scheduleHybridAutoEvents } from '@/lib/automation/engine';
 import { sendShipmentUpdateEmail } from '@/lib/email/mailer';
 import {
+  fetchShopifyGrantedScopes,
   fetchShopifyProductPrimaryImage,
   isDemoToken,
   shopifyAdminFetch
@@ -823,17 +824,36 @@ export async function approveAndPushFulfillmentToShopify(
       ? String(shipment.shopifyOrderId)
       : `gid://shopify/Order/${shipment.shopifyOrderId}`;
 
-    // 1. Primary modern GraphQL FulfillmentOrders + ON_HOLD release + per-location fulfillmentCreate
+    // 1. Primary modern GraphQL FulfillmentOrders + ON_HOLD release + 3PL relocation + per-location fulfillmentCreate
     try {
       const foQueryRes = await shopifyAdminFetch<{
         data?: {
           order?: {
             displayFulfillmentStatus?: string;
             fulfillmentOrders?: {
-              nodes?: Array<{ id: string; status: string }>;
+              nodes?: Array<{
+                id: string;
+                status: string;
+                requestStatus?: string;
+                assignedLocation?: {
+                  location?: {
+                    id?: string;
+                    isFulfillmentService?: boolean;
+                  } | null;
+                } | null;
+              }>;
             };
           } | null;
+          locations?: {
+            nodes?: Array<{
+              id: string;
+              isActive?: boolean;
+              fulfillsOnlineOrders?: boolean;
+              fulfillmentService?: { id?: string } | null;
+            }>;
+          };
         };
+        errors?: Array<{ message?: string }>;
       }>(store, '/graphql.json', {
         method: 'POST',
         body: JSON.stringify({
@@ -845,6 +865,7 @@ export async function approveAndPushFulfillmentToShopify(
                   nodes {
                     id
                     status
+                    requestStatus
                   }
                 }
               }
@@ -854,83 +875,155 @@ export async function approveAndPushFulfillmentToShopify(
         })
       });
 
-      const foNodes = foQueryRes.data?.order?.fulfillmentOrders?.nodes || [];
+      if (foQueryRes.errors && foQueryRes.errors.length > 0 && !foQueryRes.data?.order) {
+        throw new Error(foQueryRes.errors.map((e) => e.message).join('; '));
+      }
 
-      for (const fo of foNodes) {
-        const st = (fo.status || '').toUpperCase();
-        if (st === 'ON_HOLD') {
-          await shopifyAdminFetch(store, '/graphql.json', {
+      const orderNode = foQueryRes.data?.order;
+      if (!orderNode) {
+        throw new Error(`Pedido ${shipment.shopifyOrderNumber || shipment.shopifyOrderId} não encontrado nesta loja Shopify.`);
+      }
+
+      const foNodes = orderNode.fulfillmentOrders?.nodes || [];
+
+      if (orderNode.displayFulfillmentStatus === 'FULFILLED') {
+        fulfillmentId = `already_fulfilled_${Date.now()}`;
+      } else if (foNodes.length === 0) {
+        // Shopify GraphQL silently returns [] when *_fulfillment_orders scopes are missing on the token!
+        throw new Error('EMPTY_FULFILLMENT_ORDERS');
+      } else {
+        for (const fo of foNodes) {
+          const st = (fo.status || '').toUpperCase();
+          if (st === 'ON_HOLD') {
+            await shopifyAdminFetch(store, '/graphql.json', {
+              method: 'POST',
+              body: JSON.stringify({
+                query: `
+                  mutation ReleaseHold($id: ID!) {
+                    fulfillmentOrderReleaseHold(id: $id) {
+                      fulfillmentOrder { id status }
+                    }
+                  }
+                `,
+                variables: { id: fo.id }
+              })
+            }).catch(() => {});
+          }
+        }
+
+        const fulfillable = foNodes.filter((fo) => {
+          const st = (fo.status || '').toUpperCase();
+          return st === 'OPEN' || st === 'IN_PROGRESS' || st === 'ON_HOLD' || st === 'SCHEDULED';
+        });
+
+        if (fulfillable.length === 0) {
+          throw new Error(
+            `Nenhuma ordem de processamento aberta na Shopify (status atual: ${orderNode.displayFulfillmentStatus || 'fechado'}).`
+          );
+        }
+
+        const runCreateMutation = async (targetFoId: string) =>
+          shopifyAdminFetch<{
+            data?: {
+              fulfillmentCreate?: {
+                fulfillment?: { id: string; status?: string } | null;
+                userErrors?: Array<{ field?: string[]; message: string }>;
+              };
+            };
+            errors?: Array<{ message?: string }>;
+          }>(store, '/graphql.json', {
             method: 'POST',
             body: JSON.stringify({
               query: `
-                mutation ReleaseHold($id: ID!) {
-                  fulfillmentOrderReleaseHold(id: $id) {
-                    fulfillmentOrder { id status }
+                mutation CreateFulfillment($fulfillment: FulfillmentInput!) {
+                  fulfillmentCreate(fulfillment: $fulfillment) {
+                    fulfillment {
+                      id
+                      status
+                    }
+                    userErrors {
+                      field
+                      message
+                    }
                   }
                 }
               `,
-              variables: { id: fo.id }
-            })
-          }).catch(() => {});
-        }
-      }
-
-      const fulfillable = foNodes.filter((fo) => {
-        const st = (fo.status || '').toUpperCase();
-        return st === 'OPEN' || st === 'IN_PROGRESS' || st === 'ON_HOLD' || st === 'SCHEDULED';
-      });
-
-      if (
-        fulfillable.length === 0 &&
-        foQueryRes.data?.order?.displayFulfillmentStatus === 'FULFILLED'
-      ) {
-        fulfillmentId = `already_fulfilled_${Date.now()}`;
-      }
-
-      for (const fo of fulfillable) {
-        const createGql = await shopifyAdminFetch<{
-          data?: {
-            fulfillmentCreate?: {
-              fulfillment?: { id: string } | null;
-              userErrors?: Array<{ field?: string[]; message: string }>;
-            };
-          };
-        }>(store, '/graphql.json', {
-          method: 'POST',
-          body: JSON.stringify({
-            query: `
-              mutation CreateFulfillment($fulfillment: FulfillmentInput!) {
-                fulfillmentCreate(fulfillment: $fulfillment) {
-                  fulfillment {
-                    id
-                  }
-                  userErrors {
-                    field
-                    message
-                  }
+              variables: {
+                fulfillment: {
+                  notifyCustomer: true,
+                  trackingInfo: {
+                    company: settings.brandName,
+                    number: shipment.trackingCode,
+                    url: trackingUrl
+                  },
+                  lineItemsByFulfillmentOrder: [{ fulfillmentOrderId: targetFoId }]
                 }
               }
-            `,
-            variables: {
-              fulfillment: {
-                notifyCustomer: true,
-                trackingInfo: {
-                  company: settings.brandName,
-                  number: shipment.trackingCode,
-                  url: trackingUrl
-                },
-                lineItemsByFulfillmentOrder: [{ fulfillmentOrderId: fo.id }]
+            })
+          });
+
+        for (const fo of fulfillable) {
+          let createGql = await runCreateMutation(fo.id);
+
+          if (createGql.errors && createGql.errors.length > 0 && !createGql.data?.fulfillmentCreate) {
+            throw new Error(createGql.errors.map((e) => e.message).join('; '));
+          }
+
+          let createdId = createGql.data?.fulfillmentCreate?.fulfillment?.id;
+          let userErrors = createGql.data?.fulfillmentCreate?.userErrors || [];
+
+          // If assigned to a 3rd-party fulfillment service app (Dropi/DSers/AutoDS), try moving to merchant location first
+          if (!createdId && userErrors.length > 0) {
+            const errMsg = userErrors.map((e) => e.message).join('; ');
+            if (
+              errMsg.toLowerCase().includes('fulfillment service') ||
+              errMsg.toLowerCase().includes('assigned') ||
+              errMsg.toLowerCase().includes('request')
+            ) {
+              const locRes = await shopifyAdminFetch<{
+                locations?: Array<{ id: number; active?: boolean; legacy?: boolean }>;
+              }>(store, '/locations.json').catch(() => null);
+              const merchantLoc = (locRes?.locations || []).find((l) => l.active && !l.legacy);
+              if (merchantLoc) {
+                const moveRes = await shopifyAdminFetch<{
+                  data?: {
+                    fulfillmentOrderMove?: {
+                      movedFulfillmentOrder?: { id: string } | null;
+                    };
+                  };
+                }>(store, '/graphql.json', {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    query: `
+                      mutation MoveToMerchant($id: ID!, $newLocationId: ID!) {
+                        fulfillmentOrderMove(id: $id, newLocationId: $newLocationId) {
+                          movedFulfillmentOrder { id }
+                          userErrors { message }
+                        }
+                      }
+                    `,
+                    variables: {
+                      id: fo.id,
+                      newLocationId: `gid://shopify/Location/${merchantLoc.id}`
+                    }
+                  })
+                }).catch(() => null);
+
+                const movedId = moveRes?.data?.fulfillmentOrderMove?.movedFulfillmentOrder?.id;
+                if (movedId) {
+                  createGql = await runCreateMutation(movedId);
+                  createdId = createGql.data?.fulfillmentCreate?.fulfillment?.id;
+                  userErrors = createGql.data?.fulfillmentCreate?.userErrors || [];
+                }
               }
             }
-          })
-        });
+          }
 
-        const createdId = createGql.data?.fulfillmentCreate?.fulfillment?.id;
-        const userErrors = createGql.data?.fulfillmentCreate?.userErrors || [];
-        if (createdId) {
-          fulfillmentId = createdId;
-        } else if (userErrors.length > 0 && !fulfillmentId) {
-          throw new Error(userErrors.map((e) => e.message).join('; '));
+          if (createdId) {
+            fulfillmentId = createdId;
+          } else if (userErrors.length > 0 && !fulfillmentId) {
+            throw new Error(userErrors.map((e) => e.message).join('; '));
+          }
         }
       }
     } catch (gqlErr) {
@@ -941,20 +1034,41 @@ export async function approveAndPushFulfillmentToShopify(
         throw gqlErr;
       });
 
-      const openFos = (foData.fulfillment_orders || []).filter(
-        (fo) => fo.status === 'open' || fo.status === 'in_progress' || fo.status === 'scheduled'
+      const allRestFos = foData.fulfillment_orders || [];
+      const openFos = allRestFos.filter(
+        (fo) =>
+          fo.status === 'open' ||
+          fo.status === 'in_progress' ||
+          fo.status === 'scheduled' ||
+          fo.status === 'on_hold'
       );
 
       if (openFos.length === 0) {
-        if ((foData.fulfillment_orders || []).length === 0) {
+        if (allRestFos.length === 0) {
+          const granted = await fetchShopifyGrantedScopes(store);
+          const needed = [
+            'read_merchant_managed_fulfillment_orders',
+            'write_merchant_managed_fulfillment_orders',
+            'read_fulfillments',
+            'write_fulfillments'
+          ];
+          const missing =
+            granted.length > 0 ? needed.filter((sc) => !granted.includes(sc)) : [];
+
+          if (missing.length > 0) {
+            throw new Error(
+              `Faltam escopos no app desta loja no Dev Dashboard da Shopify: ${missing.join(', ')}. Adicione-os no Dev Dashboard → clique em Release → clique em "Reautorizar OAuth" em /admin/shopify.`
+            );
+          }
+
           throw new Error(
-            'A Shopify bloqueou leitura do fulfillment deste pedido (possível app 3PL externo). Reautorize o OAuth da loja para liberar escopos 3PL ou clique em "Ativar Local".'
+            'A Shopify retornou 0 ordens de fulfillment (pedido vinculado a estoque 3PL externo como Dropi/DSers ou sem escopo write_third_party_fulfillment_orders). Adicione os escopos 3PL no Dev Dashboard → Release → Reautorizar OAuth.'
           );
         }
         fulfillmentId = `already_fulfilled_${Date.now()}`;
       } else {
         for (const fo of openFos) {
-          const createRes = await shopifyAdminFetch<{ fulfillment: { id: number } }>(
+          const createRes = await shopifyAdminFetch<{ fulfillment?: { id: number } }>(
             store,
             '/fulfillments.json',
             {
@@ -972,13 +1086,17 @@ export async function approveAndPushFulfillmentToShopify(
               })
             }
           );
-          fulfillmentId = String(createRes.fulfillment.id);
+          if (createRes.fulfillment?.id) {
+            fulfillmentId = String(createRes.fulfillment.id);
+          }
         }
       }
     }
 
     if (!fulfillmentId) {
-      fulfillmentId = `synced_${Date.now()}`;
+      throw new Error(
+        'A Shopify não confirmou a criação do fulfillment. Verifique os escopos write_fulfillments e write_merchant_managed_fulfillment_orders no Dev Dashboard e clique em Reautorizar OAuth.'
+      );
     }
 
     await db.execute({

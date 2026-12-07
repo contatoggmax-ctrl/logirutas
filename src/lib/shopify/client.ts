@@ -3,7 +3,7 @@ import { getDb } from '@/lib/db';
 import { ShopifyStore } from '@/lib/types';
 
 export const SHOPIFY_OAUTH_SCOPES =
-  'read_orders,write_orders,read_products,read_fulfillments,write_fulfillments,read_merchant_managed_fulfillment_orders,write_merchant_managed_fulfillment_orders,read_assigned_fulfillment_orders,write_assigned_fulfillment_orders,read_third_party_fulfillment_orders,write_third_party_fulfillment_orders';
+  'read_orders,write_orders,read_products,read_locations,read_fulfillments,write_fulfillments,read_merchant_managed_fulfillment_orders,write_merchant_managed_fulfillment_orders,read_assigned_fulfillment_orders,write_assigned_fulfillment_orders,read_third_party_fulfillment_orders,write_third_party_fulfillment_orders';
 
 declare global {
   // eslint-disable-next-line no-var
@@ -652,6 +652,27 @@ export async function registerShopifyOrderWebhooks(
   };
 }
 
+export async function fetchShopifyGrantedScopes(store: ShopifyStore): Promise<string[]> {
+  if (isDemoToken(store.accessToken) || isPendingOAuthToken(store.accessToken)) return [];
+  try {
+    const domain = cleanShopDomain(store.shopDomain);
+    const token = await resolveShopifyAccessToken(store, false);
+    const res = await fetch(`https://${domain}/admin/oauth/access_scopes.json`, {
+      headers: {
+        Accept: 'application/json',
+        'X-Shopify-Access-Token': token
+      }
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { access_scopes?: Array<{ handle?: string }> };
+    return (data.access_scopes || [])
+      .map((s) => (s.handle || '').trim())
+      .filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
 export async function testShopifyConnection(
   store: ShopifyStore
 ): Promise<{ ok: boolean; mode: 'LIVE' | 'DEMO'; shopName: string; message: string }> {
@@ -665,16 +686,29 @@ export async function testShopifyConnection(
     };
   }
 
-  const data = await shopifyAdminFetch<{ shop: { name: string; domain: string; currency: string } }>(
-    store,
-    '/shop.json'
-  );
+  const [data, grantedScopes] = await Promise.all([
+    shopifyAdminFetch<{ shop: { name: string; domain: string; currency: string } }>(
+      store,
+      '/shop.json'
+    ),
+    fetchShopifyGrantedScopes(store)
+  ]);
+
+  const hasFulfillmentWrite =
+    grantedScopes.length === 0 ||
+    grantedScopes.includes('write_merchant_managed_fulfillment_orders') ||
+    grantedScopes.includes('write_third_party_fulfillment_orders') ||
+    grantedScopes.includes('write_assigned_fulfillment_orders');
+
+  const scopeNotice = !hasFulfillmentWrite
+    ? ' ⚠️ ATENÇÃO: faltam escopos de Fulfillment (write_merchant_managed_fulfillment_orders) no Dev Dashboard deste app — adicione-os, clique em Release e em Reautorizar OAuth para marcar pedidos como Processados!'
+    : '';
 
   return {
     ok: true,
     mode: 'LIVE',
     shopName: data.shop.name,
-    message: `Conectado com sucesso à loja "${data.shop.name}" (${data.shop.domain} • Moeda: ${data.shop.currency})!`
+    message: `Conectado à loja "${data.shop.name}" (${data.shop.domain} • ${data.shop.currency})!${scopeNotice}`
   };
 }
 
