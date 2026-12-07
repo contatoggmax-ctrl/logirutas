@@ -94,7 +94,7 @@ export async function GET(req: NextRequest) {
       });
     }
 
-    const { accessToken } = await exchangeShopifyOAuthCode(
+    const { accessToken, refreshToken, tokenExpiresAt } = await exchangeShopifyOAuthCode(
       shop,
       creds.clientId,
       creds.clientSecret,
@@ -111,6 +111,8 @@ export async function GET(req: NextRequest) {
       sql: `UPDATE shopify_stores
             SET shop_domain = ?,
                 access_token = ?,
+                refresh_token = ?,
+                token_expires_at = ?,
                 client_id = COALESCE(?, client_id),
                 client_secret = COALESCE(?, client_secret),
                 webhook_secret = ?,
@@ -119,6 +121,8 @@ export async function GET(req: NextRequest) {
       args: [
         shop,
         accessToken,
+        refreshToken,
+        tokenExpiresAt,
         store.clientId || creds.clientId,
         store.clientSecret || creds.clientSecret,
         effectiveWebhookSecret,

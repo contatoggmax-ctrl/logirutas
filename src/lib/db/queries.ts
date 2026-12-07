@@ -114,6 +114,8 @@ export function mapShopifyStore(row: Row): ShopifyStore {
     shopDomain: String(row.shop_domain),
     defaultCountry: String(row.default_country) as CountryCode,
     accessToken: String(row.access_token),
+    refreshToken: row.refresh_token ? String(row.refresh_token) : null,
+    tokenExpiresAt: row.token_expires_at ? String(row.token_expires_at) : null,
     clientId: row.client_id ? String(row.client_id) : null,
     clientSecret: row.client_secret ? String(row.client_secret) : null,
     webhookSecret: String(row.webhook_secret),

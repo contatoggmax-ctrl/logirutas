@@ -86,6 +86,8 @@ export interface ShopifyStore {
   shopDomain: string;
   defaultCountry: CountryCode;
   accessToken: string;
+  refreshToken?: string | null;
+  tokenExpiresAt?: string | null;
   clientId: string | null;
   clientSecret: string | null;
   webhookSecret: string;

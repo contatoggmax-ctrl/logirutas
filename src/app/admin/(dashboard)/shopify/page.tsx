@@ -172,14 +172,16 @@ export default function AdminShopifyHubPage() {
         defaultShippingModelId
       };
 
-      // When editing an already-authorized OAuth store without changing mode, keep its shpat_ unless re-authorizing
+      // When editing an already-authorized OAuth store without changing mode, keep its active token unless re-authorizing
       if (authMode === 'OAUTH') {
         const existing = editingId ? stores.find((s) => s.id === editingId) : null;
-        if (
+        const hasValidToken =
           existing &&
-          existing.accessToken.startsWith('shpat_') &&
-          !existing.accessToken.startsWith('shpat_demo')
-        ) {
+          existing.accessToken !== 'PENDING_OAUTH' &&
+          existing.accessToken !== 'CLIENT_CREDENTIALS' &&
+          !existing.accessToken.startsWith('cc:') &&
+          !existing.accessToken.startsWith('shpat_demo');
+        if (hasValidToken && existing) {
           payload.accessToken = existing.accessToken;
         } else {
           payload.accessToken = 'PENDING_OAUTH';
@@ -204,7 +206,7 @@ export default function AdminShopifyHubPage() {
       // Redirect straight to Shopify OAuth screen if OAuth mode was chosen and store needs authorization
       if (authMode === 'OAUTH') {
         const needsOAuth =
-          !savedStore.accessToken.startsWith('shpat_') ||
+          savedStore.accessToken === 'PENDING_OAUTH' ||
           savedStore.accessToken.startsWith('shpat_demo');
         if (needsOAuth) {
           toast('Redirecionando para autorização oficial da Shopify...', 'info');

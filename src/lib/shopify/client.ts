@@ -8,6 +8,8 @@ export const SHOPIFY_OAUTH_SCOPES =
 declare global {
   // eslint-disable-next-line no-var
   var __shopifyTokenCache: Map<string, { token: string; expiresAtMs: number }> | undefined;
+  // eslint-disable-next-line no-var
+  var __shopifyRefreshLocks: Map<string, Promise<string>> | undefined;
 }
 
 function getTokenCache() {
@@ -15,6 +17,13 @@ function getTokenCache() {
     globalThis.__shopifyTokenCache = new Map();
   }
   return globalThis.__shopifyTokenCache;
+}
+
+function getRefreshLocks() {
+  if (!globalThis.__shopifyRefreshLocks) {
+    globalThis.__shopifyRefreshLocks = new Map();
+  }
+  return globalThis.__shopifyRefreshLocks;
 }
 
 export function cleanShopDomain(domain: string): string {
@@ -37,6 +46,13 @@ export function isDemoToken(token: string): boolean {
 
 export function isPendingOAuthToken(token: string): boolean {
   return token.trim() === 'PENDING_OAUTH';
+}
+
+export function isAuthorizedOAuthToken(token: string): boolean {
+  const t = token.trim();
+  if (!t || isDemoToken(t) || isPendingOAuthToken(t)) return false;
+  if (t === 'CLIENT_CREDENTIALS' || t.startsWith('cc:')) return false;
+  return true;
 }
 
 export function parseClientCredentials(rawToken: string): {
@@ -77,41 +93,28 @@ export function resolveAppCredentials(
   return null;
 }
 
-export async function resolveShopifyAccessToken(
-  store: ShopifyStore,
-  forceRefresh = false
-): Promise<string> {
-  const raw = store.accessToken.trim();
-  if (isPendingOAuthToken(raw)) {
-    throw new Error(
-      'Autorização OAuth ainda não concluída. Clique em "Autorizar na Shopify" no card da loja.'
-    );
-  }
+interface ShopifyOAuthTokenResponse {
+  access_token?: string;
+  expires_in?: number;
+  refresh_token?: string;
+  refresh_token_expires_in?: number;
+  scope?: string;
+}
 
-  const usesClientCredentials = raw === 'CLIENT_CREDENTIALS' || Boolean(parseClientCredentials(raw));
-  if (!usesClientCredentials) {
-    return raw;
-  }
-
-  const creds = resolveAppCredentials(store);
-  if (!creds) {
-    throw new Error('Client ID e Client Secret não configurados para esta loja.');
-  }
-
-  const cache = getTokenCache();
-  const cacheKey = `${store.id}:${creds.clientId}`;
-  const cached = cache.get(cacheKey);
-  if (!forceRefresh && cached && cached.expiresAtMs > Date.now() + 120_000) {
-    return cached.token;
-  }
-
-  const domain = cleanShopDomain(store.shopDomain);
+async function mintClientCredentialsToken(
+  domain: string,
+  clientId: string,
+  clientSecret: string
+): Promise<{ accessToken: string; expiresAtIso: string; expiresAtMs: number }> {
   const tokenRes = await fetch(`https://${domain}/admin/oauth/access_token`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json'
+    },
     body: new URLSearchParams({
-      client_id: creds.clientId,
-      client_secret: creds.clientSecret,
+      client_id: clientId,
+      client_secret: clientSecret,
       grant_type: 'client_credentials'
     }).toString()
   });
@@ -119,22 +122,292 @@ export async function resolveShopifyAccessToken(
   if (!tokenRes.ok) {
     const errText = await tokenRes.text().catch(() => '');
     throw new Error(
-      `Falha ao autenticar Client ID/Secret na Shopify (${tokenRes.status}): ${errText.slice(0, 240) || tokenRes.statusText}`
+      `Falha ao obter token expirável na Shopify (${tokenRes.status}): ${errText.slice(0, 240) || tokenRes.statusText}`
     );
   }
 
-  const data = (await tokenRes.json()) as { access_token: string; expires_in?: number };
+  const data = (await tokenRes.json()) as ShopifyOAuthTokenResponse;
   if (!data.access_token) {
-    throw new Error('Shopify não retornou access_token para este Client ID/Secret.');
+    throw new Error('Shopify não retornou access_token.');
   }
 
-  const ttlSec = Math.max(300, Number(data.expires_in || 86400));
-  cache.set(cacheKey, {
-    token: data.access_token,
-    expiresAtMs: Date.now() + ttlSec * 1000
+  const ttlSec = Math.max(300, Number(data.expires_in || 86399));
+  const expiresAtMs = Date.now() + ttlSec * 1000;
+  return {
+    accessToken: data.access_token,
+    expiresAtIso: new Date(expiresAtMs).toISOString(),
+    expiresAtMs
+  };
+}
+
+async function refreshExpiringOfflineToken(
+  domain: string,
+  clientId: string,
+  clientSecret: string,
+  refreshToken: string
+): Promise<{ accessToken: string; refreshToken: string; expiresAtIso: string; expiresAtMs: number }> {
+  const res = await fetch(`https://${domain}/admin/oauth/access_token`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json'
+    },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      client_id: clientId,
+      client_secret: clientSecret,
+      refresh_token: refreshToken
+    }).toString()
   });
 
-  return data.access_token;
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    throw new Error(
+      `Falha ao renovar refresh_token na Shopify (${res.status}): ${errText.slice(0, 220) || res.statusText}`
+    );
+  }
+
+  const data = (await res.json()) as ShopifyOAuthTokenResponse;
+  if (!data.access_token) {
+    throw new Error('A Shopify não retornou novo access_token na renovação.');
+  }
+
+  const ttlSec = Math.max(300, Number(data.expires_in || 3600));
+  const expiresAtMs = Date.now() + ttlSec * 1000;
+  return {
+    accessToken: data.access_token,
+    refreshToken: data.refresh_token || refreshToken,
+    expiresAtIso: new Date(expiresAtMs).toISOString(),
+    expiresAtMs
+  };
+}
+
+async function migrateLegacyOfflineTokenToExpiring(
+  domain: string,
+  clientId: string,
+  clientSecret: string,
+  legacyToken: string
+): Promise<{ accessToken: string; refreshToken: string | null; expiresAtIso: string; expiresAtMs: number } | null> {
+  try {
+    const res = await fetch(`https://${domain}/admin/oauth/access_token`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        Accept: 'application/json'
+      },
+      body: new URLSearchParams({
+        client_id: clientId,
+        client_secret: clientSecret,
+        grant_type: 'urn:ietf:params:oauth:grant-type:token-exchange',
+        subject_token: legacyToken,
+        subject_token_type: 'urn:shopify:params:oauth:token-type:offline-access-token',
+        requested_token_type: 'urn:shopify:params:oauth:token-type:offline-access-token',
+        expiring: '1'
+      }).toString()
+    });
+
+    if (!res.ok) return null;
+    const data = (await res.json()) as ShopifyOAuthTokenResponse;
+    if (!data.access_token) return null;
+
+    const ttlSec = Math.max(300, Number(data.expires_in || 3600));
+    const expiresAtMs = Date.now() + ttlSec * 1000;
+    return {
+      accessToken: data.access_token,
+      refreshToken: data.refresh_token || null,
+      expiresAtIso: new Date(expiresAtMs).toISOString(),
+      expiresAtMs
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveShopifyAccessTokenUnlocked(
+  store: ShopifyStore,
+  forceRefresh = false
+): Promise<string> {
+  const db = await getDb();
+
+  // Always read latest persisted token fields so rotated refresh_tokens are never stale across calls
+  let rawToken = store.accessToken.trim();
+  let refreshToken = store.refreshToken || null;
+  let tokenExpiresAt = store.tokenExpiresAt || null;
+  let dbClientId = store.clientId || null;
+  let dbClientSecret = store.clientSecret || null;
+
+  if (store.id && store.id !== 'simulated-store') {
+    const rowRes = await db.execute({
+      sql: 'SELECT access_token, refresh_token, token_expires_at, client_id, client_secret FROM shopify_stores WHERE id = ? LIMIT 1',
+      args: [store.id]
+    });
+    if (rowRes.rows.length > 0) {
+      const r = rowRes.rows[0];
+      rawToken = String(r.access_token || rawToken).trim();
+      refreshToken = r.refresh_token ? String(r.refresh_token) : null;
+      tokenExpiresAt = r.token_expires_at ? String(r.token_expires_at) : null;
+      dbClientId = r.client_id ? String(r.client_id) : dbClientId;
+      dbClientSecret = r.client_secret ? String(r.client_secret) : dbClientSecret;
+    }
+  }
+
+  if (isPendingOAuthToken(rawToken)) {
+    throw new Error(
+      'Autorização OAuth ainda não concluída. Clique em "Autorizar na Shopify" em /admin/shopify.'
+    );
+  }
+  if (isDemoToken(rawToken)) {
+    return rawToken;
+  }
+
+  const creds = resolveAppCredentials({
+    ...store,
+    accessToken: rawToken,
+    clientId: dbClientId,
+    clientSecret: dbClientSecret
+  });
+  const domain = cleanShopDomain(store.shopDomain);
+  const cache = getTokenCache();
+  const cacheKey = `${store.id}:${creds?.clientId || 'static'}`;
+
+  // 1. Modern Expiring Offline Token with refresh_token (Dec 2026+ standard)
+  if (refreshToken && creds) {
+    const expMs = tokenExpiresAt ? new Date(tokenExpiresAt).getTime() : 0;
+    if (!forceRefresh && expMs > Date.now() + 120_000) {
+      return rawToken;
+    }
+
+    try {
+      const refreshed = await refreshExpiringOfflineToken(
+        domain,
+        creds.clientId,
+        creds.clientSecret,
+        refreshToken
+      );
+      await db.execute({
+        sql: `UPDATE shopify_stores
+              SET access_token = ?, refresh_token = ?, token_expires_at = ?
+              WHERE id = ?`,
+        args: [refreshed.accessToken, refreshed.refreshToken, refreshed.expiresAtIso, store.id]
+      });
+      cache.set(cacheKey, { token: refreshed.accessToken, expiresAtMs: refreshed.expiresAtMs });
+      return refreshed.accessToken;
+    } catch (refreshErr) {
+      // Fallback to client_credentials if store is in same Dev Dashboard org
+      const cc = await mintClientCredentialsToken(domain, creds.clientId, creds.clientSecret).catch(
+        () => null
+      );
+      if (cc) {
+        await db.execute({
+          sql: `UPDATE shopify_stores
+                SET access_token = ?, refresh_token = NULL, token_expires_at = ?
+                WHERE id = ?`,
+          args: [cc.accessToken, cc.expiresAtIso, store.id]
+        });
+        cache.set(cacheKey, { token: cc.accessToken, expiresAtMs: cc.expiresAtMs });
+        return cc.accessToken;
+      }
+      throw refreshErr;
+    }
+  }
+
+  // 2. Client Credentials mode OR already-minted 24h expiring token without refresh_token
+  const isExplicitCC = rawToken === 'CLIENT_CREDENTIALS' || Boolean(parseClientCredentials(rawToken));
+  if (isExplicitCC || (tokenExpiresAt && !refreshToken && creds)) {
+    if (!creds) {
+      throw new Error('Client ID e Client Secret não configurados para esta loja.');
+    }
+    const expMs = tokenExpiresAt ? new Date(tokenExpiresAt).getTime() : 0;
+    if (!forceRefresh && !isExplicitCC && expMs > Date.now() + 120_000) {
+      return rawToken;
+    }
+    const memCached = cache.get(cacheKey);
+    if (!forceRefresh && memCached && memCached.expiresAtMs > Date.now() + 120_000) {
+      return memCached.token;
+    }
+
+    const cc = await mintClientCredentialsToken(domain, creds.clientId, creds.clientSecret);
+    if (!isExplicitCC && store.id && store.id !== 'simulated-store') {
+      await db.execute({
+        sql: `UPDATE shopify_stores SET access_token = ?, token_expires_at = ? WHERE id = ?`,
+        args: [cc.accessToken, cc.expiresAtIso, store.id]
+      });
+    }
+    cache.set(cacheKey, { token: cc.accessToken, expiresAtMs: cc.expiresAtMs });
+    return cc.accessToken;
+  }
+
+  // 3. Legacy non-expiring shpat_... token: migrate automatically to Expiring Token (Dec 2026 Shopify requirement)
+  if (creds && (forceRefresh || rawToken.startsWith('shpat_'))) {
+    // 3a. Try official Shopify one-time token-exchange migration (expiring=1)
+    const migrated = await migrateLegacyOfflineTokenToExpiring(
+      domain,
+      creds.clientId,
+      creds.clientSecret,
+      rawToken
+    );
+    if (migrated) {
+      await db.execute({
+        sql: `UPDATE shopify_stores
+              SET access_token = ?, refresh_token = ?, token_expires_at = ?
+              WHERE id = ?`,
+        args: [migrated.accessToken, migrated.refreshToken, migrated.expiresAtIso, store.id]
+      });
+      cache.set(cacheKey, { token: migrated.accessToken, expiresAtMs: migrated.expiresAtMs });
+      return migrated.accessToken;
+    }
+
+    // 3b. Try minting a 24h expiring token via client_credentials (works immediately for stores in same Dev Dashboard org)
+    const cc = await mintClientCredentialsToken(domain, creds.clientId, creds.clientSecret).catch(
+      () => null
+    );
+    if (cc) {
+      await db.execute({
+        sql: `UPDATE shopify_stores
+              SET access_token = ?, refresh_token = NULL, token_expires_at = ?
+              WHERE id = ?`,
+        args: [cc.accessToken, cc.expiresAtIso, store.id]
+      });
+      cache.set(cacheKey, { token: cc.accessToken, expiresAtMs: cc.expiresAtMs });
+      return cc.accessToken;
+    }
+
+    if (forceRefresh) {
+      throw new Error(
+        'A Shopify exige tokens expiráveis (dez/2026). Vá em Integrações Shopify (/admin/shopify) e clique em "Reautorizar OAuth" para gerar o novo token expirável.'
+      );
+    }
+  }
+
+  return rawToken;
+}
+
+export async function resolveShopifyAccessToken(
+  store: ShopifyStore,
+  forceRefresh = false
+): Promise<string> {
+  const locks = getRefreshLocks();
+  const lockKey = store.id || store.shopDomain;
+  const inflight = locks.get(lockKey);
+  if (inflight && !forceRefresh) {
+    return inflight;
+  }
+
+  const promise = (async () => {
+    if (inflight) {
+      await inflight.catch(() => {});
+    }
+    return resolveShopifyAccessTokenUnlocked(store, forceRefresh);
+  })();
+
+  locks.set(lockKey, promise);
+  try {
+    return await promise;
+  } finally {
+    if (locks.get(lockKey) === promise) {
+      locks.delete(lockKey);
+    }
+  }
 }
 
 export function verifyShopifyOAuthQueryHmac(
@@ -172,35 +445,47 @@ export async function exchangeShopifyOAuthCode(
   clientId: string,
   clientSecret: string,
   code: string
-): Promise<{ accessToken: string; scope: string }> {
+): Promise<{
+  accessToken: string;
+  refreshToken: string | null;
+  tokenExpiresAt: string | null;
+  scope: string;
+}> {
   const domain = cleanShopDomain(shopDomain);
+  // Request expiring=1 offline access token + refresh_token (mandatory for Dec 2026+ Shopify apps)
   const res = await fetch(`https://${domain}/admin/oauth/access_token`, {
     method: 'POST',
     headers: {
-      'Content-Type': 'application/json',
+      'Content-Type': 'application/x-www-form-urlencoded',
       Accept: 'application/json'
     },
-    body: JSON.stringify({
+    body: new URLSearchParams({
       client_id: clientId.trim(),
       client_secret: clientSecret.trim(),
-      code: code.trim()
-    })
+      code: code.trim(),
+      expiring: '1'
+    }).toString()
   });
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
     throw new Error(
-      `Falha ao trocar código OAuth pelo shpat_ (${res.status}): ${errText.slice(0, 240) || res.statusText}`
+      `Falha ao obter token OAuth expirável na Shopify (${res.status}): ${errText.slice(0, 240) || res.statusText}`
     );
   }
 
-  const data = (await res.json()) as { access_token?: string; scope?: string };
+  const data = (await res.json()) as ShopifyOAuthTokenResponse;
   if (!data.access_token) {
-    throw new Error('A Shopify não retornou access_token (shpat_) no callback OAuth.');
+    throw new Error('A Shopify não retornou access_token no callback OAuth.');
   }
+
+  const ttlSec = data.expires_in ? Math.max(300, Number(data.expires_in)) : null;
+  const tokenExpiresAt = ttlSec ? new Date(Date.now() + ttlSec * 1000).toISOString() : null;
 
   return {
     accessToken: data.access_token,
+    refreshToken: data.refresh_token || null,
+    tokenExpiresAt,
     scope: data.scope || ''
   };
 }
@@ -261,19 +546,29 @@ export async function shopifyAdminFetch<T = unknown>(
     }
   });
 
-  if (
-    response.status === 401 &&
-    (store.accessToken === 'CLIENT_CREDENTIALS' || Boolean(parseClientCredentials(store.accessToken)))
-  ) {
-    token = await resolveShopifyAccessToken(store, true);
-    response = await fetch(url, {
-      ...init,
-      headers: {
-        'Content-Type': 'application/json',
-        'X-Shopify-Access-Token': token,
-        ...(init?.headers || {})
-      }
-    });
+  if (!response.ok && (response.status === 401 || response.status === 403)) {
+    const errBody = await response.text().catch(() => '');
+    const isTokenExpiryOrNonExpiringError =
+      response.status === 401 ||
+      errBody.includes('Non-expiring access tokens') ||
+      errBody.includes('expired') ||
+      errBody.includes('Invalid API key or access token');
+
+    if (isTokenExpiryOrNonExpiringError && resolveAppCredentials(store)) {
+      token = await resolveShopifyAccessToken(store, true);
+      response = await fetch(url, {
+        ...init,
+        headers: {
+          'Content-Type': 'application/json',
+          'X-Shopify-Access-Token': token,
+          ...(init?.headers || {})
+        }
+      });
+    } else {
+      throw new Error(
+        `Shopify API (${response.status}): ${errBody.slice(0, 280) || response.statusText}`
+      );
+    }
   }
 
   if (!response.ok) {

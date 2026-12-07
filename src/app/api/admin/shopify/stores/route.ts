@@ -8,7 +8,7 @@ import {
   listShopifyStores
 } from '@/lib/db/queries';
 import { normalizeCountryCode } from '@/lib/constants/countries';
-import { cleanShopDomain } from '@/lib/shopify/client';
+import { cleanShopDomain, isAuthorizedOAuthToken } from '@/lib/shopify/client';
 
 export async function GET() {
   const [stores, shippingModels] = await Promise.all([
@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
         args: [
           storeLabel,
           defaultCountry,
-          accessToken === 'PENDING_OAUTH' && existingByDomain.accessToken.startsWith('shpat_') && !existingByDomain.accessToken.startsWith('shpat_demo')
+          accessToken === 'PENDING_OAUTH' && isAuthorizedOAuthToken(existingByDomain.accessToken)
             ? existingByDomain.accessToken
             : accessToken,
           clientId,

@@ -93,6 +93,8 @@ const SCHEMA_STATEMENTS = [
     shop_domain TEXT NOT NULL UNIQUE,
     default_country TEXT NOT NULL,
     access_token TEXT NOT NULL,
+    refresh_token TEXT,
+    token_expires_at TEXT,
     client_id TEXT,
     client_secret TEXT,
     webhook_secret TEXT NOT NULL,
@@ -221,7 +223,9 @@ export async function getDb(): Promise<Client> {
         'ALTER TABLE shopify_stores ADD COLUMN default_product_id TEXT',
         'ALTER TABLE shopify_stores ADD COLUMN default_variant_label TEXT',
         'ALTER TABLE shopify_stores ADD COLUMN default_partner_handoff INTEGER NOT NULL DEFAULT 0',
-        'ALTER TABLE shopify_stores ADD COLUMN default_absent_retry INTEGER NOT NULL DEFAULT 0'
+        'ALTER TABLE shopify_stores ADD COLUMN default_absent_retry INTEGER NOT NULL DEFAULT 0',
+        'ALTER TABLE shopify_stores ADD COLUMN refresh_token TEXT',
+        'ALTER TABLE shopify_stores ADD COLUMN token_expires_at TEXT'
       ];
       for (const alt of alterStatements) {
         try {
