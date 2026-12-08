@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { getPortalSettings, getShopifyStoreById } from '@/lib/db/queries';
+import { isDemoToken, shopifyAdminFetch } from '@/lib/shopify/client';
 
 type MatchKey = 'EMAIL' | 'ORDER_ID' | 'SHOPIFY_ID' | 'CPF' | 'FULL_EXCEL';
 type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
@@ -12,18 +13,130 @@ function escapeCsvCell(val: string): string {
   return val;
 }
 
+function getAppmaxHeaderForKey(matchKey: MatchKey): string {
+  if (matchKey === 'EMAIL') return '"E-mail","Código de Rastreamento"';
+  if (matchKey === 'CPF') return '"Documento","Código de Rastreamento"';
+  return '"ID do Pedido","Código de Rastreamento"';
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
+    const db = await getDb();
+
+    // Special Action: Match uploaded Appmax template IDs (e.g. 135457782) against store shipments & Shopify raw order metadata
+    if (body.action === 'MATCH_APPMAX_IDS') {
+      const appmaxIds: string[] = Array.isArray(body.appmaxIds)
+        ? body.appmaxIds
+            .map((x: unknown) => String(x || '').trim().replace(/^"|"$/g, ''))
+            .filter((x: string) => /^[0-9A-Za-z_-]+$/.test(x) && !x.toLowerCase().includes('pedido'))
+        : [];
+      const shopifyStoreId: string = body.shopifyStoreId ? String(body.shopifyStoreId).trim() : 'ALL';
+
+      const storeFilterSql =
+        shopifyStoreId && shopifyStoreId !== 'ALL' && shopifyStoreId !== 'MANUAL'
+          ? 'WHERE s.shopify_store_id = ?'
+          : '';
+      const storeArgs =
+        shopifyStoreId && shopifyStoreId !== 'ALL' && shopifyStoreId !== 'MANUAL'
+          ? [shopifyStoreId]
+          : [];
+
+      let shipRes = await db.execute({
+        sql: `SELECT s.id, s.tracking_code, s.shopify_order_id, s.shopify_order_number,
+                     s.customer_name, s.customer_email, s.gateway_order_id, s.internal_notes, s.created_at
+              FROM shipments s
+              ${storeFilterSql}
+              ORDER BY s.created_at DESC
+              LIMIT 500`,
+        args: storeArgs
+      });
+
+      // If a real Shopify store is selected and some Appmax IDs aren't matched yet, scan Shopify orders raw JSON (notes, attributes, tags, payment references)
+      const matchedMap: Record<string, string> = {};
+      for (const r of shipRes.rows) {
+        const gw = r.gateway_order_id ? String(r.gateway_order_id).trim() : '';
+        const code = String(r.tracking_code || '').trim();
+        if (gw && code && appmaxIds.includes(gw)) {
+          matchedMap[gw] = code;
+        }
+      }
+
+      if (
+        Object.keys(matchedMap).length < appmaxIds.length &&
+        shopifyStoreId &&
+        shopifyStoreId !== 'ALL' &&
+        shopifyStoreId !== 'MANUAL'
+      ) {
+        const store = await getShopifyStoreById(shopifyStoreId);
+        if (store && !isDemoToken(store.accessToken)) {
+          const restOrders = await shopifyAdminFetch<{ orders?: Array<Record<string, unknown>> }>(
+            store,
+            '/orders.json?status=any&limit=150'
+          ).catch(() => null);
+
+          for (const ord of restOrders?.orders || []) {
+            const shopifyOrderId = String(ord.id || '');
+            const rawJson = JSON.stringify(ord);
+            for (const targetAppmaxId of appmaxIds) {
+              if (matchedMap[targetAppmaxId]) continue;
+              if (rawJson.includes(targetAppmaxId)) {
+                await db
+                  .execute({
+                    sql: 'UPDATE shipments SET gateway_order_id = ? WHERE shopify_store_id = ? AND shopify_order_id = ?',
+                    args: [targetAppmaxId, store.id, shopifyOrderId]
+                  })
+                  .catch(() => {});
+              }
+            }
+          }
+
+          // Re-read shipments after backfill
+          shipRes = await db.execute({
+            sql: `SELECT s.id, s.tracking_code, s.shopify_order_id, s.shopify_order_number,
+                         s.customer_name, s.customer_email, s.gateway_order_id, s.internal_notes, s.created_at
+                  FROM shipments s
+                  ${storeFilterSql}
+                  ORDER BY s.created_at DESC
+                  LIMIT 500`,
+            args: storeArgs
+          });
+        }
+      }
+
+      const shipmentsList = shipRes.rows.map((r) => {
+        const gw = r.gateway_order_id ? String(r.gateway_order_id).trim() : '';
+        const code = String(r.tracking_code || '').trim();
+        if (gw && code && appmaxIds.includes(gw)) {
+          matchedMap[gw] = code;
+        }
+        return {
+          id: String(r.id),
+          trackingCode: code,
+          shopifyOrderNumber: r.shopify_order_number ? String(r.shopify_order_number) : '',
+          customerName: String(r.customer_name || ''),
+          customerEmail: String(r.customer_email || ''),
+          gatewayOrderId: gw || null,
+          createdAt: String(r.created_at || '')
+        };
+      });
+
+      return NextResponse.json({
+        ok: true,
+        matchedMap,
+        shipments: shipmentsList
+      });
+    }
+
     const matchKey: MatchKey = body.matchKey || 'EMAIL';
     const scope: ExportScope = body.scope || 'ALL';
+    const includeHeader: boolean = body.includeHeader !== false;
     const shopifyStoreId: string = body.shopifyStoreId ? String(body.shopifyStoreId).trim() : 'ALL';
     const days: string = body.days ? String(body.days) : 'ALL';
     const selectedIds: string[] = Array.isArray(body.shipmentIds)
       ? body.shipmentIds.map((x: unknown) => String(x))
       : [];
 
-    const db = await getDb();
     const settings = await getPortalSettings();
     const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
     const host = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || '';
@@ -69,7 +182,7 @@ export async function POST(req: NextRequest) {
             LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
             ${whereSql}
             ORDER BY s.created_at DESC
-            LIMIT 5000`,
+            LIMIT 10000`,
       args
     });
 
@@ -128,7 +241,7 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Strict Appmax Bulk Import Format: KEY,TRACKING_CODE (no spaces, no header, max 1000 rows per file)
+    // Appmax International Tracking Import Format: 2 columns, max 5,000 rows per file
     const seenKeys = new Set<string>();
 
     for (const r of res.rows) {
@@ -171,11 +284,11 @@ export async function POST(req: NextRequest) {
         let digits = String(r.customer_document || '').replace(/\D/g, '');
         if (!digits && r.neighborhood) {
           const cand = String(r.neighborhood).replace(/\D/g, '');
-          if (cand.length === 11 || cand.length === 14) digits = cand;
+          if (cand.length >= 7 && cand.length <= 14) digits = cand;
         }
         if (!digits && r.address_line2) {
           const cand = String(r.address_line2).replace(/\D/g, '');
-          if (cand.length === 11 || cand.length === 14) digits = cand;
+          if (cand.length >= 7 && cand.length <= 14) digits = cand;
         }
         if (!digits) {
           skippedCount++;
@@ -191,34 +304,38 @@ export async function POST(req: NextRequest) {
       lines.push(`${keyVal},${code}`);
     }
 
-    // Split into chunks of 1000 rows (Appmax official limit per upload)
-    const MAX_APPMAX_ROWS = 1000;
+    const MAX_APPMAX_ROWS = 5000;
+    const headerLine = includeHeader ? getAppmaxHeaderForKey(matchKey) : null;
     const chunks: Array<{ filename: string; lineCount: number; csvContent: string }> = [];
     const keySlug = matchKey.toLowerCase();
 
     if (lines.length <= MAX_APPMAX_ROWS) {
+      const allOut = headerLine ? [headerLine, ...lines] : lines;
       chunks.push({
         filename: `appmax-rastreios-${storeSlug}-${keySlug}-${dateStamp}.csv`,
         lineCount: lines.length,
-        csvContent: lines.join('\n')
+        csvContent: allOut.join('\n')
       });
     } else {
       for (let i = 0; i < lines.length; i += MAX_APPMAX_ROWS) {
         const slice = lines.slice(i, i + MAX_APPMAX_ROWS);
+        const allOut = headerLine ? [headerLine, ...slice] : slice;
         const partNum = Math.floor(i / MAX_APPMAX_ROWS) + 1;
         chunks.push({
           filename: `appmax-rastreios-${storeSlug}-${keySlug}-${dateStamp}-parte-${partNum}.csv`,
           lineCount: slice.length,
-          csvContent: slice.join('\n')
+          csvContent: allOut.join('\n')
         });
       }
     }
+
+    const previewOut = headerLine ? [headerLine, ...lines.slice(0, 6)] : lines.slice(0, 6);
 
     return NextResponse.json({
       ok: true,
       totalValid: lines.length,
       skippedCount,
-      sampleLines: lines.slice(0, 6),
+      sampleLines: previewOut,
       chunks
     });
   } catch (err) {

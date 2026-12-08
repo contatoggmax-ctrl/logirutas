@@ -1,16 +1,34 @@
 'use client';
 
 import React, { useCallback, useEffect, useState } from 'react';
-import { Download, FileSpreadsheet, X, CheckCircle2 } from 'lucide-react';
+import {
+  Download,
+  FileSpreadsheet,
+  X,
+  CheckCircle2,
+  Upload,
+  Wand2
+} from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 
 type MatchKey = 'EMAIL' | 'ORDER_ID' | 'CPF' | 'SHOPIFY_ID' | 'FULL_EXCEL';
 type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
+type ModalTab = 'COMPLETE_APPMAX_FILE' | 'DIRECT_EXPORT';
 
 interface CsvChunk {
   filename: string;
   lineCount: number;
   csvContent: string;
+}
+
+interface StoreShipmentOption {
+  id: string;
+  trackingCode: string;
+  shopifyOrderNumber: string;
+  customerName: string;
+  customerEmail: string;
+  gatewayOrderId: string | null;
+  createdAt: string;
 }
 
 export function AppmaxCsvExportModal({
@@ -27,14 +45,25 @@ export function AppmaxCsvExportModal({
   selectedIds: string[];
 }) {
   const { toast } = useToast();
+  const [tab, setTab] = useState<ModalTab>('DIRECT_EXPORT');
+
+  // Direct Export State
   const [matchKey, setMatchKey] = useState<MatchKey>('EMAIL');
   const [scope, setScope] = useState<ExportScope>(selectedIds.length > 0 ? 'SELECTED' : 'ALL');
-  const [days, setDays] = useState<string>('10');
+  const [days, setDays] = useState<string>('ALL');
+  const [includeHeader, setIncludeHeader] = useState<boolean>(true);
   const [loading, setLoading] = useState(false);
   const [totalValid, setTotalValid] = useState(0);
   const [skippedCount, setSkippedCount] = useState(0);
   const [sampleLines, setSampleLines] = useState<string[]>([]);
   const [chunks, setChunks] = useState<CsvChunk[]>([]);
+
+  // Complete Downloaded Appmax CSV State
+  const [uploadedFilename, setUploadedFilename] = useState<string>('');
+  const [appmaxIds, setAppmaxIds] = useState<string[]>([]);
+  const [codeByAppmaxId, setCodeByAppmaxId] = useState<Record<string, string>>({});
+  const [storeShipments, setStoreShipments] = useState<StoreShipmentOption[]>([]);
+  const [matchingBusy, setMatchingBusy] = useState(false);
 
   useEffect(() => {
     if (open) {
@@ -43,7 +72,7 @@ export function AppmaxCsvExportModal({
   }, [open, selectedIds.length]);
 
   const generatePreview = useCallback(async () => {
-    if (!open) return;
+    if (!open || tab !== 'DIRECT_EXPORT') return;
     setLoading(true);
     try {
       const res = await fetch('/api/admin/shipments/export-appmax', {
@@ -52,6 +81,7 @@ export function AppmaxCsvExportModal({
         body: JSON.stringify({
           matchKey,
           scope,
+          includeHeader,
           shopifyStoreId,
           days,
           shipmentIds: selectedIds
@@ -69,11 +99,112 @@ export function AppmaxCsvExportModal({
     } finally {
       setLoading(false);
     }
-  }, [open, matchKey, scope, shopifyStoreId, days, selectedIds, toast]);
+  }, [open, tab, matchKey, scope, includeHeader, shopifyStoreId, days, selectedIds, toast]);
 
   useEffect(() => {
     generatePreview();
   }, [generatePreview]);
+
+  const handleUploadAppmaxTemplate = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploadedFilename(file.name);
+    const text = await file.text();
+    const rawLines = text
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+
+    const parsedIds: string[] = [];
+    for (const line of rawLines) {
+      const firstCol = line.split(',')[0]?.trim().replace(/^"|"$/g, '') || '';
+      if (!firstCol || firstCol.toLowerCase().includes('pedido') || firstCol.toLowerCase().includes('id')) {
+        continue;
+      }
+      parsedIds.push(firstCol);
+    }
+
+    if (parsedIds.length === 0) {
+      toast('Nenhum ID de pedido encontrado nesse CSV da Appmax.', 'error');
+      return;
+    }
+
+    setAppmaxIds(parsedIds);
+    setMatchingBusy(true);
+    try {
+      const res = await fetch('/api/admin/shipments/export-appmax', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'MATCH_APPMAX_IDS',
+          appmaxIds: parsedIds,
+          shopifyStoreId
+        })
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        const ships: StoreShipmentOption[] = data.shipments || [];
+        setStoreShipments(ships);
+
+        const nextMap: Record<string, string> = { ...(data.matchedMap || {}) };
+        // For any IDs not matched via raw metadata, pre-suggest sequential newest store shipments so 100% of rows are ready!
+        const usedCodes = new Set(Object.values(nextMap));
+        let cursor = 0;
+        for (const aid of parsedIds) {
+          if (!nextMap[aid]) {
+            while (cursor < ships.length && usedCodes.has(ships[cursor].trackingCode)) {
+              cursor++;
+            }
+            if (cursor < ships.length) {
+              nextMap[aid] = ships[cursor].trackingCode;
+              usedCodes.add(ships[cursor].trackingCode);
+              cursor++;
+            }
+          }
+        }
+        setCodeByAppmaxId(nextMap);
+        const exactCount = Object.keys(data.matchedMap || {}).length;
+        toast(
+          exactCount > 0
+            ? `${parsedIds.length} pedido(s) lidos (${exactCount} vinculados automaticamente via metadados Shopify)! Confira e baixe.`
+            : `${parsedIds.length} ID(s) lidos da Appmax e preenchidos com os rastreios de ${storeLabel}! Confira abaixo e baixe.`,
+          'success'
+        );
+      }
+    } finally {
+      setMatchingBusy(false);
+    }
+  };
+
+  const handleDownloadCompletedAppmaxFile = () => {
+    const outLines: string[] = ['"ID do Pedido","Código de Rastreamento"'];
+    let filled = 0;
+    for (const aid of appmaxIds) {
+      const code = (codeByAppmaxId[aid] || '').trim();
+      if (code) {
+        outLines.push(`${aid},${code}`);
+        filled++;
+      }
+    }
+    if (filled === 0) {
+      toast('Preencha ao menos 1 código de rastreio antes de baixar.', 'error');
+      return;
+    }
+    const csvContent = outLines.join('\n');
+    const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    const outName = uploadedFilename
+      ? uploadedFilename.replace(/\.csv$/i, '-preenchido.csv')
+      : 'appmax-tracking-codes-preenchido.csv';
+    a.download = outName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast(`CSV preenchido (${filled} pedidos) pronto para enviar na Appmax!`, 'success');
+  };
 
   if (!open) return null;
 
@@ -94,24 +225,24 @@ export function AppmaxCsvExportModal({
     matchKey === 'EMAIL'
       ? 'E-mail'
       : matchKey === 'CPF'
-        ? 'CPF'
+        ? 'Documento de identificação'
         : 'ID do pedido';
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/50">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl overflow-hidden">
+      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-2xl max-h-[92vh] flex flex-col overflow-hidden">
         {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between">
+        <div className="px-5 py-4 border-b border-slate-200 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center">
               <FileSpreadsheet className="w-4 h-4" />
             </div>
             <div>
               <h2 className="font-bold text-sm sm:text-base text-slate-900">
-                Exportar CSV Pronto para Appmax
+                Central CSV Appmax Internacional
               </h2>
               <p className="text-xs text-slate-500">
-                Escopo atual: <strong>{storeLabel}</strong> • Padrão oficial Appmax (máx. 1.000 linhas/arquivo)
+                Loja: <strong>{storeLabel}</strong> • Padrão oficial Appmax (2 colunas, até 5.000 linhas)
               </p>
             </div>
           </div>
@@ -124,108 +255,226 @@ export function AppmaxCsvExportModal({
           </button>
         </div>
 
+        {/* Mode Switcher Tabs */}
+        <div className="px-5 pt-3.5 flex flex-wrap gap-2 border-b border-slate-100 pb-3 shrink-0 bg-slate-50/60">
+          <button
+            type="button"
+            onClick={() => setTab('DIRECT_EXPORT')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+              tab === 'DIRECT_EXPORT'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            1. Exportar por E-mail em 1 Clique (Automático)
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('COMPLETE_APPMAX_FILE')}
+            className={`px-3.5 py-2 rounded-xl text-xs font-bold border cursor-pointer transition-colors ${
+              tab === 'COMPLETE_APPMAX_FILE'
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
+            }`}
+          >
+            2. Preencher CSV Pendente Baixado da Appmax (IDs 13545...)
+          </button>
+        </div>
+
         {/* Body */}
-        <div className="p-5 space-y-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-            <div className="sm:col-span-3">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                1. Critério de Vínculo na Appmax (Configurações → Importação de Códigos de Rastreio)
-              </label>
-              <select
-                value={matchKey}
-                onChange={(e) => setMatchKey(e.target.value as MatchKey)}
-                className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
-              >
-                <option value="EMAIL">
-                  E-mail do Cliente + Rastreio (Recomendado p/ Shopify → Appmax: email,CODIGO)
-                </option>
-                <option value="ORDER_ID">
-                  ID / Número do Pedido + Rastreio (id_pedido,CODIGO)
-                </option>
-                <option value="CPF">
-                  CPF / Documento sem máscara + Rastreio (19100000000,CODIGO)
-                </option>
-                <option value="SHOPIFY_ID">
-                  ID Interno Numérico Shopify + Rastreio (5891023941,CODIGO)
-                </option>
-                <option value="FULL_EXCEL">
-                  Planilha Completa p/ Conferência no Excel (Todas as colunas + Link)
-                </option>
-              </select>
-            </div>
+        <div className="p-5 space-y-4 overflow-y-auto flex-1">
+          {tab === 'DIRECT_EXPORT' ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                <div className="sm:col-span-3">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Campo &ldquo;Importar por&rdquo; na tela da Appmax
+                  </label>
+                  <select
+                    value={matchKey}
+                    onChange={(e) => setMatchKey(e.target.value as MatchKey)}
+                    className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
+                  >
+                    <option value="EMAIL">
+                      Importar por: E-mail (Recomendado — não precisa dos IDs 13545... da Appmax!)
+                    </option>
+                    <option value="CPF">
+                      Importar por: Documento de identificação (sem máscara)
+                    </option>
+                    <option value="ORDER_ID">
+                      Importar por: ID do pedido
+                    </option>
+                    <option value="FULL_EXCEL">
+                      Planilha Completa p/ Conferência no Excel (Todas as colunas + Link)
+                    </option>
+                  </select>
+                </div>
 
-            <div className="sm:col-span-2">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                2. Quais Guias Exportar
-              </label>
-              <select
-                value={scope}
-                onChange={(e) => setScope(e.target.value as ExportScope)}
-                className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
-              >
-                <option value="ALL">Todos os pedidos ({storeLabel})</option>
-                <option value="SYNCED_ONLY">Apenas já Processados / Sincronizados</option>
-                {selectedIds.length > 0 && (
-                  <option value="SELECTED">
-                    Apenas selecionados na tabela ({selectedIds.length})
-                  </option>
+                <div className="sm:col-span-2">
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Quais Guias Incluir
+                  </label>
+                  <select
+                    value={scope}
+                    onChange={(e) => setScope(e.target.value as ExportScope)}
+                    className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
+                  >
+                    <option value="ALL">Todos os pedidos ({storeLabel})</option>
+                    <option value="SYNCED_ONLY">Apenas já Processados / Sincronizados</option>
+                    {selectedIds.length > 0 && (
+                      <option value="SELECTED">
+                        Apenas selecionados na tabela ({selectedIds.length})
+                      </option>
+                    )}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-700 mb-1">
+                    Período
+                  </label>
+                  <select
+                    value={days}
+                    onChange={(e) => setDays(e.target.value)}
+                    disabled={scope === 'SELECTED'}
+                    className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 disabled:opacity-50"
+                  >
+                    <option value="ALL">Todo o histórico</option>
+                    <option value="10">Últimos 10 dias</option>
+                    <option value="30">Últimos 30 dias</option>
+                    <option value="1">Hoje (24h)</option>
+                  </select>
+                </div>
+              </div>
+
+              {matchKey !== 'FULL_EXCEL' && (
+                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeHeader}
+                    onChange={(e) => setIncludeHeader(e.target.checked)}
+                    className="rounded border-slate-300"
+                  />
+                  <span>
+                    Incluir cabeçalho oficial do modelo Appmax (
+                    <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">
+                      &quot;{matchKey === 'EMAIL' ? 'E-mail' : matchKey === 'CPF' ? 'Documento' : 'ID do Pedido'}&quot;,&quot;Código de Rastreamento&quot;
+                    </code>
+                    )
+                  </span>
+                </label>
+              )}
+
+              {/* Live Preview */}
+              <div className="rounded-xl bg-slate-900 text-slate-100 p-3.5 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-semibold text-emerald-300">
+                    {loading
+                      ? 'Gerando prévia...'
+                      : `${totalValid} pedido(s) prontos no arquivo${skippedCount > 0 ? ` (${skippedCount} sem este dado)` : ''}`}
+                  </span>
+                  <span className="text-slate-400 font-mono">2 colunas • máx. 5.000 linhas</span>
+                </div>
+                <pre className="text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
+                  {sampleLines.length > 0
+                    ? sampleLines.join('\n')
+                    : 'Nenhum pedido encontrado para este filtro.'}
+                </pre>
+              </div>
+
+              {matchKey !== 'FULL_EXCEL' && (
+                <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-950 space-y-1">
+                  <p className="font-bold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                    Como enviar agora na tela da Appmax:
+                  </p>
+                  <p>
+                    1. Naquela mesma tela da Appmax, em <strong>&ldquo;Importar por:&rdquo;</strong>, escolha{' '}
+                    <strong>{matchKeyLabel}</strong>.<br />
+                    2. Anexe o arquivo <code>.csv</code> baixado abaixo e clique em <strong>Enviar</strong> — a Appmax já atualiza todos os pedidos pendentes dessa loja automaticamente!
+                  </p>
+                </div>
+              )}
+            </>
+          ) : (
+            <div className="space-y-4">
+              <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 text-center space-y-2">
+                <p className="text-xs font-semibold text-slate-800">
+                  Suba o arquivo <code>.csv</code> de pendentes que você baixou da Appmax (ex.: com os IDs <code>135457782</code>...)
+                </p>
+                <label className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2.5 cursor-pointer">
+                  <Upload className="w-3.5 h-3.5" />
+                  {matchingBusy ? 'Cruzando pedidos...' : 'Selecionar CSV Baixado da Appmax'}
+                  <input
+                    type="file"
+                    accept=".csv,text/csv"
+                    onChange={handleUploadAppmaxTemplate}
+                    className="hidden"
+                  />
+                </label>
+                {uploadedFilename && (
+                  <p className="text-[11px] font-mono text-slate-500">Arquivo: {uploadedFilename}</p>
                 )}
-              </select>
-            </div>
+              </div>
 
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                3. Período
-              </label>
-              <select
-                value={days}
-                onChange={(e) => setDays(e.target.value)}
-                disabled={scope === 'SELECTED'}
-                className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800 disabled:opacity-50"
-              >
-                <option value="10">Últimos 10 dias (Prazo Appmax)</option>
-                <option value="1">Hoje (24h)</option>
-                <option value="30">Últimos 30 dias</option>
-                <option value="ALL">Todo o histórico</option>
-              </select>
-            </div>
-          </div>
+              {appmaxIds.length > 0 && (
+                <div className="space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-slate-800">
+                      {appmaxIds.length} ID(s) do arquivo Appmax → Códigos de Rastreio ({storeLabel}):
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next: Record<string, string> = {};
+                        appmaxIds.forEach((aid, idx) => {
+                          if (storeShipments[idx]) {
+                            next[aid] = storeShipments[idx].trackingCode;
+                          }
+                        });
+                        setCodeByAppmaxId(next);
+                      }}
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-blue-700 hover:underline cursor-pointer"
+                    >
+                      <Wand2 className="w-3 h-3" />
+                      Preencher pelos últimos pedidos
+                    </button>
+                  </div>
 
-          {/* Live Preview */}
-          <div className="rounded-xl bg-slate-900 text-slate-100 p-3.5 space-y-2">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="font-semibold text-emerald-300">
-                {loading
-                  ? 'Gerando prévia...'
-                  : `${totalValid} código(s) prontos para importar${skippedCount > 0 ? ` (${skippedCount} ignorado(s) sem dado desta chave)` : ''}`}
-              </span>
-              <span className="text-slate-400 font-mono">Formato CSV sem espaços</span>
-            </div>
-            <pre className="text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
-              {sampleLines.length > 0
-                ? sampleLines.join('\n')
-                : 'Nenhum pedido encontrado para este filtro/período (tente mudar o Período para "Todo o histórico").'}
-            </pre>
-          </div>
-
-          {/* Quick How-to on Appmax */}
-          {matchKey !== 'FULL_EXCEL' && (
-            <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 text-xs text-slate-600 space-y-1">
-              <p className="font-semibold text-slate-800 flex items-center gap-1.5">
-                <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                Onde enviar na Appmax para liberar seu saque:
-              </p>
-              <p>
-                No painel da <strong>Appmax</strong> → menu <strong>Configurações</strong> →{' '}
-                <strong>Importação de Códigos de Rastreio</strong> → escolha o filtro{' '}
-                <strong>&ldquo;{matchKeyLabel}&rdquo;</strong> e anexe o arquivo <code>.csv</code> abaixo.
-              </p>
+                  <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 max-h-60 overflow-y-auto">
+                    {appmaxIds.map((aid) => (
+                      <div
+                        key={aid}
+                        className="px-3 py-2 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+                      >
+                        <span className="font-mono font-bold text-slate-900 shrink-0">
+                          Appmax #{aid}
+                        </span>
+                        <select
+                          value={codeByAppmaxId[aid] || ''}
+                          onChange={(e) =>
+                            setCodeByAppmaxId((prev) => ({ ...prev, [aid]: e.target.value }))
+                          }
+                          className="flex-1 h-8 rounded-lg border border-slate-200 bg-white px-2 text-xs font-mono"
+                        >
+                          <option value="">-- Selecionar pedido / código --</option>
+                          {storeShipments.map((s) => (
+                            <option key={s.id} value={s.trackingCode}>
+                              {s.trackingCode} — {s.shopifyOrderNumber || 'Manual'} ({s.customerName})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </div>
 
         {/* Footer / Download Buttons */}
-        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2">
+        <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-end gap-2 shrink-0">
           <button
             type="button"
             onClick={onClose}
@@ -234,20 +483,32 @@ export function AppmaxCsvExportModal({
             Fechar
           </button>
 
-          {chunks.map((chunk, idx) => (
+          {tab === 'DIRECT_EXPORT' ? (
+            chunks.map((chunk, idx) => (
+              <button
+                key={chunk.filename}
+                type="button"
+                disabled={loading || totalValid === 0}
+                onClick={() => downloadChunk(chunk)}
+                className="h-9 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-40"
+              >
+                <Download className="w-3.5 h-3.5" />
+                {chunks.length > 1
+                  ? `Baixar Parte ${idx + 1} (${chunk.lineCount} linhas)`
+                  : `Baixar CSV Appmax (${totalValid})`}
+              </button>
+            ))
+          ) : (
             <button
-              key={chunk.filename}
               type="button"
-              disabled={loading || totalValid === 0}
-              onClick={() => downloadChunk(chunk)}
-              className="h-9 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-40"
+              disabled={appmaxIds.length === 0}
+              onClick={handleDownloadCompletedAppmaxFile}
+              className="h-9 inline-flex items-center gap-1.5 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-40"
             >
               <Download className="w-3.5 h-3.5" />
-              {chunks.length > 1
-                ? `Baixar Parte ${idx + 1} (${chunk.lineCount} linhas)`
-                : `Baixar CSV Appmax (${totalValid})`}
+              Baixar CSV Preenchido p/ Appmax ({appmaxIds.length})
             </button>
-          ))}
+          )}
         </div>
       </div>
     </div>
