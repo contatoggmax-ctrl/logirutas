@@ -67,6 +67,9 @@ export interface ShopifyOrderPayload {
   billing_address?: ShopifyAddressPayload | null;
   shipping_lines?: { title?: string; code?: string }[];
   line_items?: ShopifyLineItemPayload[];
+  note?: string | null;
+  tags?: string | null;
+  note_attributes?: Array<{ name?: string; value?: string | number | null }>;
 }
 
 async function resolveShippingModelForOrder(
@@ -166,14 +169,40 @@ export async function importShopifyOrderPayload(
   const orderNumberLabel =
     order.name || (order.order_number ? `#${order.order_number}` : `#${shopifyOrderId.slice(-4)}`);
 
+  // Extract CPF/document and Appmax transaction/order ID if injected by Appmax Shopify checkout
+  let customerDocument: string | null = null;
+  let gatewayOrderId: string | null = null;
+  for (const attr of order.note_attributes || []) {
+    const k = String(attr.name || '').toLowerCase();
+    const v = String(attr.value ?? '').trim();
+    if (!v) continue;
+    if (!customerDocument && (k.includes('cpf') || k.includes('cnpj') || k.includes('doc') || k.includes('tax'))) {
+      const digits = v.replace(/\D/g, '');
+      if (digits.length >= 7) customerDocument = digits;
+    }
+    if (!gatewayOrderId && (k.includes('appmax') || k === 'order_id' || k === 'gateway_order_id' || k === 'transaction_id')) {
+      gatewayOrderId = v.replace(/^#/, '').trim();
+    }
+  }
+  if (!customerDocument && addr.company) {
+    const digits = String(addr.company).replace(/\D/g, '');
+    if (digits.length === 11 || digits.length === 14) {
+      customerDocument = digits;
+    }
+  }
+  if (!gatewayOrderId && order.note) {
+    const m = order.note.match(/appmax[^0-9]*([0-9]{5,14})/i);
+    if (m?.[1]) gatewayOrderId = m[1];
+  }
+
   await db.execute({
     sql: `INSERT INTO shipments (
       id, tracking_code, country_code, shopify_store_id, shopify_order_id, shopify_order_number,
       shopify_sync_status, shopify_sync_error, shopify_fulfillment_id, customer_name, customer_email,
-      customer_phone, address_line1, address_line2, neighborhood, city, state, postal_code,
+      customer_phone, customer_document, gateway_order_id, address_line1, address_line2, neighborhood, city, state, postal_code,
       shipping_model_id, current_status, auto_progression, partner_handoff_enabled, absent_retry_enabled,
       estimated_min, estimated_max, internal_notes, created_at, updated_at, delivered_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     args: [
       shipmentId,
       trackingCode,
@@ -184,6 +213,8 @@ export async function importShopifyOrderPayload(
       customerName,
       customerEmail,
       customerPhone,
+      customerDocument,
+      gatewayOrderId,
       addressLine1,
       addressLine2,
       neighborhood,
@@ -379,6 +410,11 @@ async function fetchUnfulfilledOrdersViaGraphQL(
           cancelledAt
           email
           phone
+          note
+          customAttributes {
+            key
+            value
+          }
           shippingAddress {
             name
             firstName
@@ -443,6 +479,8 @@ async function fetchUnfulfilledOrdersViaGraphQL(
             cancelledAt?: string | null;
             email?: string | null;
             phone?: string | null;
+            note?: string | null;
+            customAttributes?: Array<{ key?: string; value?: string | null }>;
             shippingAddress?: GraphQLAddressNode | null;
             billingAddress?: GraphQLAddressNode | null;
             shippingLines?: { nodes?: Array<{ title?: string; code?: string }> };
@@ -476,6 +514,11 @@ async function fetchUnfulfilledOrdersViaGraphQL(
         name: n.name,
         email: n.email || null,
         phone: n.phone || null,
+        note: n.note || null,
+        note_attributes: (n.customAttributes || []).map((ca) => ({
+          name: ca.key,
+          value: ca.value
+        })),
         created_at: n.createdAt,
         shipping_address: mapGraphQLAddress(n.shippingAddress),
         billing_address: mapGraphQLAddress(n.billingAddress),

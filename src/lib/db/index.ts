@@ -225,7 +225,9 @@ export async function getDb(): Promise<Client> {
         'ALTER TABLE shopify_stores ADD COLUMN default_partner_handoff INTEGER NOT NULL DEFAULT 0',
         'ALTER TABLE shopify_stores ADD COLUMN default_absent_retry INTEGER NOT NULL DEFAULT 0',
         'ALTER TABLE shopify_stores ADD COLUMN refresh_token TEXT',
-        'ALTER TABLE shopify_stores ADD COLUMN token_expires_at TEXT'
+        'ALTER TABLE shopify_stores ADD COLUMN token_expires_at TEXT',
+        'ALTER TABLE shipments ADD COLUMN customer_document TEXT',
+        'ALTER TABLE shipments ADD COLUMN gateway_order_id TEXT'
       ];
       for (const alt of alterStatements) {
         try {

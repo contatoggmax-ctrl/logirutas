@@ -13,7 +13,8 @@ import {
   RefreshCw,
   Package,
   AlertCircle,
-  CheckCircle2
+  CheckCircle2,
+  FileSpreadsheet
 } from 'lucide-react';
 import { PortalSettings, Shipment, ShippingModel } from '@/lib/types';
 import { COUNTRY_LIST } from '@/lib/constants/countries';
@@ -24,6 +25,7 @@ import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminStore } from '@/components/admin/AdminStoreContext';
 import { StoreBulkPresetPanel } from '@/components/admin/StoreBulkPresetPanel';
+import { AppmaxCsvExportModal } from '@/components/admin/AppmaxCsvExportModal';
 
 interface Metrics {
   totalActive: number;
@@ -57,6 +59,7 @@ export default function AdminDashboardPage() {
   const [busyId, setBusyId] = useState<string | null>(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
+  const [showAppmaxExport, setShowAppmaxExport] = useState(false);
 
   const [search, setSearch] = useState('');
   const [country, setCountry] = useState('ALL');
@@ -305,13 +308,21 @@ export default function AdminDashboardPage() {
           </p>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             onClick={fetchDashboard}
             className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 px-3 text-xs font-medium text-slate-700 cursor-pointer"
           >
             <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loading ? 'animate-spin' : ''}`} />
             Atualizar
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowAppmaxExport(true)}
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-3 text-xs font-semibold text-emerald-900 cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+            Exportar CSV Appmax
           </button>
           <Link
             href="/admin/produtos"
@@ -499,6 +510,13 @@ export default function AdminDashboardPage() {
                   className="text-slate-300 hover:text-white px-2 cursor-pointer"
                 >
                   Desmarcar
+                </button>
+                <button
+                  onClick={() => setShowAppmaxExport(true)}
+                  className="inline-flex items-center gap-1.5 rounded border border-emerald-500/60 bg-emerald-600 text-white font-semibold px-2.5 py-1 hover:bg-emerald-500 cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3 h-3" />
+                  CSV Appmax ({selectedIds.length})
                 </button>
                 <button
                   onClick={() => handleBulkApproveShopify(true)}
@@ -810,6 +828,14 @@ export default function AdminDashboardPage() {
           </table>
         </div>
       </div>
+
+      <AppmaxCsvExportModal
+        open={showAppmaxExport}
+        onClose={() => setShowAppmaxExport(false)}
+        shopifyStoreId={selectedStoreId}
+        storeLabel={scopeTitle}
+        selectedIds={selectedIds}
+      />
     </div>
   );
 }
