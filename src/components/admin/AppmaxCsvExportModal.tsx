@@ -117,6 +117,12 @@ export function AppmaxCsvExportModal({
 
     const parsedIds: string[] = [];
     for (const line of rawLines) {
+      if (
+        line.toLowerCase().includes('primeira coluna') ||
+        line.toLowerCase().includes('rastreamento')
+      ) {
+        continue;
+      }
       const firstCol = line.split(',')[0]?.trim().replace(/^"|"$/g, '') || '';
       if (!firstCol || firstCol.toLowerCase().includes('pedido') || firstCol.toLowerCase().includes('id')) {
         continue;
@@ -177,7 +183,9 @@ export function AppmaxCsvExportModal({
   };
 
   const handleDownloadCompletedAppmaxFile = () => {
-    const outLines: string[] = ['"ID do Pedido","Código de Rastreamento"'];
+    const outLines: string[] = [
+      '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento'
+    ];
     let filled = 0;
     for (const aid of appmaxIds) {
       const code = (codeByAppmaxId[aid] || '').trim();
@@ -356,9 +364,9 @@ export function AppmaxCsvExportModal({
                     className="rounded border-slate-300"
                   />
                   <span>
-                    Incluir cabeçalho oficial do modelo Appmax (
+                    Incluir cabeçalho modelo Appmax (
                     <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">
-                      &quot;{matchKey === 'EMAIL' ? 'E-mail' : matchKey === 'CPF' ? 'Documento' : 'ID do Pedido'}&quot;,&quot;Código de Rastreamento&quot;
+                      &quot;Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna&quot;,Código de Rastreamento
                     </code>
                     )
                   </span>

@@ -13,10 +13,11 @@ function escapeCsvCell(val: string): string {
   return val;
 }
 
-function getAppmaxHeaderForKey(matchKey: MatchKey): string {
-  if (matchKey === 'EMAIL') return '"E-mail","Código de Rastreamento"';
-  if (matchKey === 'CPF') return '"Documento","Código de Rastreamento"';
-  return '"ID do Pedido","Código de Rastreamento"';
+const OFFICIAL_APPMAX_HEADER =
+  '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento';
+
+function getAppmaxHeaderForKey(): string {
+  return OFFICIAL_APPMAX_HEADER;
 }
 
 export async function POST(req: NextRequest) {
@@ -305,7 +306,7 @@ export async function POST(req: NextRequest) {
     }
 
     const MAX_APPMAX_ROWS = 5000;
-    const headerLine = includeHeader ? getAppmaxHeaderForKey(matchKey) : null;
+    const headerLine = includeHeader ? getAppmaxHeaderForKey() : null;
     const chunks: Array<{ filename: string; lineCount: number; csvContent: string }> = [];
     const keySlug = matchKey.toLowerCase();
 
