@@ -71,21 +71,69 @@ export async function POST(req: NextRequest) {
       ) {
         const store = await getShopifyStoreById(shopifyStoreId);
         if (store && !isDemoToken(store.accessToken)) {
-          const restOrders = await shopifyAdminFetch<{ orders?: Array<Record<string, unknown>> }>(
-            store,
-            '/orders.json?status=any&limit=150'
-          ).catch(() => null);
+          // 1. Try GraphQL first (works on post-Dec-2026 apps where REST /orders.json is blocked)
+          const gqlScan = await shopifyAdminFetch<{
+            data?: {
+              orders?: {
+                nodes?: Array<{
+                  legacyResourceId: string;
+                  note?: string | null;
+                  tags?: string[];
+                  customAttributes?: Array<{ key?: string; value?: string | null }>;
+                }>;
+              };
+            };
+          }>(store, '/graphql.json', {
+            method: 'POST',
+            body: JSON.stringify({
+              query: `
+                query AppmaxScanOrders {
+                  orders(first: 60, sortKey: CREATED_AT, reverse: true) {
+                    nodes {
+                      legacyResourceId
+                      note
+                      tags
+                      customAttributes {
+                        key
+                        value
+                      }
+                    }
+                  }
+                }
+              `
+            })
+          }).catch(() => null);
 
-          for (const ord of restOrders?.orders || []) {
-            const shopifyOrderId = String(ord.id || '');
-            const rawJson = JSON.stringify(ord);
+          const candidateOrders: Array<{ shopifyOrderId: string; rawJson: string }> = [];
+
+          if (gqlScan?.data?.orders?.nodes) {
+            for (const n of gqlScan.data.orders.nodes) {
+              candidateOrders.push({
+                shopifyOrderId: String(n.legacyResourceId || ''),
+                rawJson: JSON.stringify(n)
+              });
+            }
+          } else {
+            const restOrders = await shopifyAdminFetch<{ orders?: Array<Record<string, unknown>> }>(
+              store,
+              '/orders.json?status=any&limit=150'
+            ).catch(() => null);
+            for (const ord of restOrders?.orders || []) {
+              candidateOrders.push({
+                shopifyOrderId: String(ord.id || ''),
+                rawJson: JSON.stringify(ord)
+              });
+            }
+          }
+
+          for (const ord of candidateOrders) {
             for (const targetAppmaxId of appmaxIds) {
               if (matchedMap[targetAppmaxId]) continue;
-              if (rawJson.includes(targetAppmaxId)) {
+              if (ord.rawJson.includes(targetAppmaxId)) {
                 await db
                   .execute({
                     sql: 'UPDATE shipments SET gateway_order_id = ? WHERE shopify_store_id = ? AND shopify_order_id = ?',
-                    args: [targetAppmaxId, store.id, shopifyOrderId]
+                    args: [targetAppmaxId, store.id, ord.shopifyOrderId]
                   })
                   .catch(() => {});
               }

@@ -392,17 +392,39 @@ function mapGraphQLAddress(a?: GraphQLAddressNode | null): ShopifyAddressPayload
   };
 }
 
+function formatProtectedCustomerDataError(rawMsg: string): Error | null {
+  const lower = rawMsg.toLowerCase();
+  if (
+    lower.includes('protected customer data') ||
+    lower.includes('not approved to access the order') ||
+    lower.includes('not approved to access the customer') ||
+    lower.includes('not approved to access rest endpoints')
+  ) {
+    return new Error(
+      'Falta liberar os dados de clientes ("Protected customer data") deste app na Shopify: abra dev.shopify.com → Apps → selecione o app desta loja → Settings → Access requests → Protected customer data access → Manage → ative o Level 1 e no Level 2 marque Name, Email, Phone e Address → Salve (liberação imediata).'
+    );
+  }
+  return null;
+}
+
 async function fetchUnfulfilledOrdersViaGraphQL(
   store: ShopifyStore
-): Promise<ShopifyOrderPayload[] | null> {
+): Promise<{ orders: ShopifyOrderPayload[] | null; gqlError?: string }> {
+  // Keep single-page static query cost strictly under Shopify's 1,000-point max limit (~660 pts/page)
+  // and paginate up to 12 pages (240 unfulfilled/partial orders) so modern apps never fall back to blocked REST /orders.json.
   const query = `
-    query UnfulfilledOrders {
+    query UnfulfilledOrders($cursor: String) {
       orders(
-        first: 150
-        query: "fulfillment_status:unfulfilled -status:cancelled"
+        first: 20
+        after: $cursor
+        query: "(fulfillment_status:unfulfilled OR fulfillment_status:partial) -status:cancelled"
         sortKey: CREATED_AT
         reverse: true
       ) {
+        pageInfo {
+          hasNextPage
+          endCursor
+        }
         nodes {
           legacyResourceId
           name
@@ -443,13 +465,13 @@ async function fetchUnfulfilledOrdersViaGraphQL(
             zip
             phone
           }
-          shippingLines(first: 3) {
+          shippingLines(first: 1) {
             nodes {
               title
               code
             }
           }
-          lineItems(first: 30) {
+          lineItems(first: 8) {
             nodes {
               title
               variantTitle
@@ -469,71 +491,116 @@ async function fetchUnfulfilledOrdersViaGraphQL(
   `;
 
   try {
-    const gqlRes = await shopifyAdminFetch<{
-      data?: {
-        orders?: {
-          nodes?: Array<{
-            legacyResourceId: string;
-            name?: string;
-            createdAt?: string;
-            cancelledAt?: string | null;
-            email?: string | null;
-            phone?: string | null;
-            note?: string | null;
-            customAttributes?: Array<{ key?: string; value?: string | null }>;
-            shippingAddress?: GraphQLAddressNode | null;
-            billingAddress?: GraphQLAddressNode | null;
-            shippingLines?: { nodes?: Array<{ title?: string; code?: string }> };
-            lineItems?: {
-              nodes?: Array<{
-                title?: string;
-                variantTitle?: string | null;
-                quantity?: number;
-                sku?: string | null;
-                image?: { url?: string | null } | null;
-                product?: { legacyResourceId?: string | null } | null;
-              }>;
-            };
-          }>;
-        };
-      };
-      errors?: Array<{ message?: string }>;
-    }>(store, '/graphql.json', {
-      method: 'POST',
-      body: JSON.stringify({ query })
-    });
+    const collected: ShopifyOrderPayload[] = [];
+    let cursor: string | null = null;
+    const MAX_PAGES = 12;
 
-    if (!gqlRes.data?.orders?.nodes) {
-      return null;
+    for (let page = 0; page < MAX_PAGES; page++) {
+      const gqlRes: {
+        data?: {
+          orders?: {
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            nodes?: Array<{
+              legacyResourceId: string;
+              name?: string;
+              createdAt?: string;
+              cancelledAt?: string | null;
+              email?: string | null;
+              phone?: string | null;
+              note?: string | null;
+              customAttributes?: Array<{ key?: string; value?: string | null }>;
+              shippingAddress?: GraphQLAddressNode | null;
+              billingAddress?: GraphQLAddressNode | null;
+              shippingLines?: { nodes?: Array<{ title?: string; code?: string }> };
+              lineItems?: {
+                nodes?: Array<{
+                  title?: string;
+                  variantTitle?: string | null;
+                  quantity?: number;
+                  sku?: string | null;
+                  image?: { url?: string | null } | null;
+                  product?: { legacyResourceId?: string | null } | null;
+                }>;
+              };
+            }>;
+          };
+        };
+        errors?: Array<{ message?: string; path?: Array<string | number> }>;
+      } = await shopifyAdminFetch(store, '/graphql.json', {
+        method: 'POST',
+        body: JSON.stringify({ query, variables: { cursor } })
+      });
+
+      const pcdBlockingErr = (gqlRes.errors || []).find((e) => {
+        const m = (e.message || '').toLowerCase();
+        const pathStr = (e.path || []).join('.');
+        const isCriticalField =
+          !e.path ||
+          e.path.length <= 1 ||
+          pathStr.includes('shippingAddress') ||
+          pathStr.includes('email');
+        return (
+          isCriticalField &&
+          (m.includes('protected customer data') || m.includes('not approved to access'))
+        );
+      });
+
+      if (pcdBlockingErr) {
+        return { orders: null, gqlError: pcdBlockingErr.message || 'Protected customer data blocked' };
+      }
+
+      if (!gqlRes.data?.orders?.nodes) {
+        const errText = (gqlRes.errors || [])
+          .map((e) => e.message || '')
+          .filter(Boolean)
+          .join('; ');
+        if (page === 0) {
+          return { orders: null, gqlError: errText || undefined };
+        }
+        break;
+      }
+
+      const mappedPage = gqlRes.data.orders.nodes
+        .filter((n) => !n.cancelledAt)
+        .map((n) => ({
+          id: n.legacyResourceId,
+          name: n.name,
+          email: n.email || null,
+          phone: n.phone || null,
+          note: n.note || null,
+          note_attributes: (n.customAttributes || []).map((ca) => ({
+            name: ca.key,
+            value: ca.value
+          })),
+          created_at: n.createdAt,
+          shipping_address: mapGraphQLAddress(n.shippingAddress),
+          billing_address: mapGraphQLAddress(n.billingAddress),
+          shipping_lines: n.shippingLines?.nodes || [],
+          line_items: (n.lineItems?.nodes || []).map((li) => ({
+            product_id: li.product?.legacyResourceId || null,
+            title: li.title || 'Producto',
+            variant_title: li.variantTitle || null,
+            sku: li.sku || null,
+            quantity: li.quantity || 1,
+            image_url: li.image?.url || null
+          }))
+        }));
+
+      collected.push(...mappedPage);
+
+      const pageInfo = gqlRes.data.orders.pageInfo;
+      if (!pageInfo?.hasNextPage || !pageInfo.endCursor) {
+        break;
+      }
+      cursor = pageInfo.endCursor;
     }
 
-    return gqlRes.data.orders.nodes
-      .filter((n) => !n.cancelledAt)
-      .map((n) => ({
-        id: n.legacyResourceId,
-        name: n.name,
-        email: n.email || null,
-        phone: n.phone || null,
-        note: n.note || null,
-        note_attributes: (n.customAttributes || []).map((ca) => ({
-          name: ca.key,
-          value: ca.value
-        })),
-        created_at: n.createdAt,
-        shipping_address: mapGraphQLAddress(n.shippingAddress),
-        billing_address: mapGraphQLAddress(n.billingAddress),
-        shipping_lines: n.shippingLines?.nodes || [],
-        line_items: (n.lineItems?.nodes || []).map((li) => ({
-          product_id: li.product?.legacyResourceId || null,
-          title: li.title || 'Producto',
-          variant_title: li.variantTitle || null,
-          sku: li.sku || null,
-          quantity: li.quantity || 1,
-          image_url: li.image?.url || null
-        }))
-      }));
-  } catch {
-    return null;
+    return { orders: collected };
+  } catch (err) {
+    return {
+      orders: null,
+      gqlError: err instanceof Error ? err.message : undefined
+    };
   }
 }
 
@@ -569,17 +636,21 @@ export async function syncRecentOrdersFromShopify(
     };
   }
 
-  // 1. Primary fast fetch via Shopify GraphQL Admin API (includes images in 1 call & supports fulfillment_status:unfulfilled across open + archived)
+  // 1. Primary fast fetch via Shopify GraphQL Admin API (paginated under 1,000 cost limit; required on post-Dec-2026 apps where REST /orders.json is blocked)
   const mergedById = new Map<string, ShopifyOrderPayload>();
-  const gqlOrders = await fetchUnfulfilledOrdersViaGraphQL(store);
-  if (gqlOrders) {
-    for (const o of gqlOrders) {
+  const gqlResult = await fetchUnfulfilledOrdersViaGraphQL(store);
+
+  if (gqlResult.orders !== null) {
+    for (const o of gqlResult.orders) {
       mergedById.set(String(o.id), o);
     }
-  }
+  } else {
+    if (gqlResult.gqlError) {
+      const pcdFormatted = formatProtectedCustomerDataError(gqlResult.gqlError);
+      if (pcdFormatted) throw pcdFormatted;
+    }
 
-  // 2. Fallback / complement via REST status=any&limit=250 (fixes REST fulfillment_status=unshipped vs unfulfilled filter quirk)
-  if (!gqlOrders || mergedById.size <= 1) {
+    // 2. Fallback to REST /orders.json ONLY if GraphQL itself failed (never when GraphQL succeeded with 0 or 1 order)
     try {
       const restData = await shopifyAdminFetch<{ orders: ShopifyOrderPayload[] }>(
         store,
@@ -588,13 +659,18 @@ export async function syncRecentOrdersFromShopify(
       for (const o of restData.orders || []) {
         const isCancelled = Boolean(o.cancelled_at);
         const fs = (o.fulfillment_status || '').toLowerCase();
-        const isUnfulfilledOrPartial = !fs || fs === 'partial' || fs === 'unshipped' || fs === 'unfulfilled';
+        const isUnfulfilledOrPartial =
+          !fs || fs === 'partial' || fs === 'unshipped' || fs === 'unfulfilled';
         if (!isCancelled && isUnfulfilledOrPartial && !mergedById.has(String(o.id))) {
           mergedById.set(String(o.id), o);
         }
       }
     } catch (err) {
-      if (mergedById.size === 0) throw err;
+      const restMsg = err instanceof Error ? err.message : String(err);
+      const combinedMsg = [gqlResult.gqlError, restMsg].filter(Boolean).join(' | ');
+      const pcdFormatted = formatProtectedCustomerDataError(combinedMsg);
+      if (pcdFormatted) throw pcdFormatted;
+      throw new Error(combinedMsg || restMsg);
     }
   }
 
@@ -658,60 +734,76 @@ export async function syncProductsCatalogFromShopify(
   const catalogItems: CatalogItem[] = [];
 
   try {
-    const gqlRes = await shopifyAdminFetch<{
-      data?: {
-        products?: {
-          nodes?: Array<{
-            legacyResourceId: string;
-            title: string;
-            featuredMedia?: { preview?: { image?: { url?: string | null } | null } | null } | null;
-            variants?: {
-              nodes?: Array<{ title?: string | null; sku?: string | null }>;
-            };
-          }>;
+    let cursor: string | null = null;
+    for (let page = 0; page < 5; page++) {
+      const gqlRes: {
+        data?: {
+          products?: {
+            pageInfo?: { hasNextPage?: boolean; endCursor?: string | null };
+            nodes?: Array<{
+              legacyResourceId: string;
+              title: string;
+              featuredMedia?: { preview?: { image?: { url?: string | null } | null } | null } | null;
+              variants?: {
+                nodes?: Array<{ title?: string | null; sku?: string | null }>;
+              };
+            }>;
+          };
         };
-      };
-    }>(store, '/graphql.json', {
-      method: 'POST',
-      body: JSON.stringify({
-        query: `
-          query StoreProducts {
-            products(first: 150, query: "status:active", sortKey: UPDATED_AT, reverse: true) {
-              nodes {
-                legacyResourceId
-                title
-                featuredMedia {
-                  preview {
-                    image {
-                      url
+      } = await shopifyAdminFetch(store, '/graphql.json', {
+        method: 'POST',
+        body: JSON.stringify({
+          query: `
+            query StoreProducts($cursor: String) {
+              products(first: 30, after: $cursor, query: "status:active", sortKey: UPDATED_AT, reverse: true) {
+                pageInfo {
+                  hasNextPage
+                  endCursor
+                }
+                nodes {
+                  legacyResourceId
+                  title
+                  featuredMedia {
+                    preview {
+                      image {
+                        url
+                      }
                     }
                   }
-                }
-                variants(first: 20) {
-                  nodes {
-                    title
-                    sku
+                  variants(first: 10) {
+                    nodes {
+                      title
+                      sku
+                    }
                   }
                 }
               }
             }
-          }
-        `
-      })
-    });
-
-    for (const p of gqlRes.data?.products?.nodes || []) {
-      const vars = (p.variants?.nodes || [])
-        .map((v) => v.title || '')
-        .filter((t) => t && t !== 'Default Title');
-      const firstSku = p.variants?.nodes?.find((v) => v.sku)?.sku || null;
-      catalogItems.push({
-        shopifyProductId: String(p.legacyResourceId),
-        title: p.title,
-        sku: firstSku,
-        imageUrl: p.featuredMedia?.preview?.image?.url || null,
-        variants: vars
+          `,
+          variables: { cursor }
+        })
       });
+
+      const nodes = gqlRes.data?.products?.nodes;
+      if (!nodes) break;
+
+      for (const p of nodes) {
+        const vars = (p.variants?.nodes || [])
+          .map((v) => v.title || '')
+          .filter((t) => t && t !== 'Default Title');
+        const firstSku = p.variants?.nodes?.find((v) => v.sku)?.sku || null;
+        catalogItems.push({
+          shopifyProductId: String(p.legacyResourceId),
+          title: p.title,
+          sku: firstSku,
+          imageUrl: p.featuredMedia?.preview?.image?.url || null,
+          variants: vars
+        });
+      }
+
+      const pageInfo = gqlRes.data?.products?.pageInfo;
+      if (!pageInfo?.hasNextPage || !pageInfo.endCursor) break;
+      cursor = pageInfo.endCursor;
     }
   } catch {
     // Fallback to REST /products.json
