@@ -56,6 +56,14 @@ export async function POST(req: NextRequest) {
           .map((v) => v.trim())
           .filter(Boolean);
 
+    const targetStoreId =
+      body.restrictToStore === true &&
+      body.shopifyStoreId &&
+      body.shopifyStoreId !== 'ALL' &&
+      body.shopifyStoreId !== 'MANUAL'
+        ? String(body.shopifyStoreId)
+        : null;
+
     await db.execute({
       sql: `INSERT INTO products (
         id, shopify_store_id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
@@ -63,9 +71,7 @@ export async function POST(req: NextRequest) {
       ) VALUES (?, ?, NULL, ?, ?, ?, ?, ?, ?, ?, ?)`,
       args: [
         id,
-        body.shopifyStoreId && body.shopifyStoreId !== 'ALL' && body.shopifyStoreId !== 'MANUAL'
-          ? String(body.shopifyStoreId)
-          : null,
+        targetStoreId,
         nameEs,
         body.internalNamePt ? String(body.internalNamePt).trim() : null,
         body.sku ? String(body.sku).trim() : null,

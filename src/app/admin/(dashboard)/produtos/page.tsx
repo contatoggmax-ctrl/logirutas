@@ -55,12 +55,13 @@ async function compressImageFileToWebpDataUri(file: File): Promise<string> {
 
 export default function AdminProdutosPage() {
   const { toast } = useToast();
-  const { selectedStoreId, selectedStore, loadingStores, syncVersion } = useAdminStore();
+  const { stores, selectedStoreId, selectedStore, loadingStores, syncVersion } = useAdminStore();
 
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
+  const [showAllStores, setShowAllStores] = useState(true);
 
   // Modal / Form State
   const [showForm, setShowForm] = useState(false);
@@ -70,13 +71,14 @@ export default function AdminProdutosPage() {
   const [sku, setSku] = useState('');
   const [imageUrl, setImageUrl] = useState('');
   const [variantsText, setVariantsText] = useState('');
+  const [productScopeStoreId, setProductScopeStoreId] = useState<string>('GLOBAL');
 
   const loadProducts = useCallback(async () => {
     if (loadingStores) return;
     setLoading(true);
     try {
       const params = new URLSearchParams();
-      if (selectedStoreId && selectedStoreId !== 'ALL') {
+      if (!showAllStores && selectedStoreId && selectedStoreId !== 'ALL') {
         params.set('shopifyStoreId', selectedStoreId);
       }
       const res = await fetch(`/api/admin/products?${params.toString()}`);
@@ -85,7 +87,7 @@ export default function AdminProdutosPage() {
     } finally {
       setLoading(false);
     }
-  }, [loadingStores, selectedStoreId]);
+  }, [loadingStores, selectedStoreId, showAllStores]);
 
   useEffect(() => {
     loadProducts();
@@ -120,6 +122,7 @@ export default function AdminProdutosPage() {
     setSku('');
     setImageUrl('');
     setVariantsText('');
+    setProductScopeStoreId('GLOBAL');
     setShowForm(true);
   };
 
@@ -130,7 +133,20 @@ export default function AdminProdutosPage() {
     setSku(p.sku || '');
     setImageUrl(p.imageUrl || '');
     setVariantsText(p.variants.join(', '));
+    setProductScopeStoreId(p.shopifyStoreId || 'GLOBAL');
     setShowForm(true);
+  };
+
+  const handleMakeGlobal = async (p: Product) => {
+    const res = await fetch(`/api/admin/products/${p.id}`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ shopifyStoreId: null })
+    });
+    if (res.ok) {
+      toast('Produto liberado para Todas as Lojas!', 'success');
+      loadProducts();
+    }
   };
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -151,6 +167,7 @@ export default function AdminProdutosPage() {
     try {
       const url = editingId ? `/api/admin/products/${editingId}` : '/api/admin/products';
       const method = editingId ? 'PATCH' : 'POST';
+      const isGlobal = productScopeStoreId === 'GLOBAL';
       const res = await fetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
@@ -160,14 +177,20 @@ export default function AdminProdutosPage() {
           sku,
           imageUrl,
           variantsText,
-          shopifyStoreId: selectedStoreId
+          shopifyStoreId: isGlobal ? null : productScopeStoreId,
+          restrictToStore: !isGlobal
         })
       });
       const data = await res.json();
       if (!res.ok) {
         toast(data.error || 'Erro ao salvar produto.', 'error');
       } else {
-        toast(editingId ? 'Produto atualizado!' : 'Produto cadastrado no catálogo!', 'success');
+        toast(
+          editingId
+            ? 'Produto atualizado!'
+            : 'Produto cadastrado e disponível para todas as lojas!',
+          'success'
+        );
         setShowForm(false);
         loadProducts();
       }
@@ -223,17 +246,26 @@ export default function AdminProdutosPage() {
               Catálogo de Produtos
             </h1>
             <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-900 text-white">
-              {scopeTitle}
+              {showAllStores ? 'Todas as Lojas + Globais' : `${scopeTitle} + Globais`}
             </span>
           </div>
           <p className="text-sm text-slate-600 mt-0.5">
-            {selectedStore
-              ? `Gerenciando exclusivamente os produtos da loja ${selectedStore.shopDomain}.`
-              : 'Selecione uma loja Shopify na barra superior para isolar os produtos de cada operação.'}
+            Produtos criados aqui ficam disponíveis para <strong>qualquer loja Shopify</strong> e não somem ao trocar de painel.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {selectedStore && (
+            <button
+              type="button"
+              onClick={() => setShowAllStores((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs px-3.5 py-2.5 cursor-pointer"
+            >
+              {showAllStores
+                ? `Filtrar: ${selectedStore.storeLabel} + Globais`
+                : 'Mostrar Todos os Produtos'}
+            </button>
+          )}
           {selectedStore && !selectedStore.accessToken.startsWith('shpat_demo') && (
             <button
               type="button"
@@ -260,9 +292,26 @@ export default function AdminProdutosPage() {
           onSubmit={handleSave}
           className="bg-white rounded-2xl border border-blue-200 p-5 sm:p-6 shadow-md space-y-4"
         >
-          <h2 className="font-bold text-base text-slate-900">
-            {editingId ? 'Editar Produto' : 'Cadastrar Novo Produto'}
-          </h2>
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <h2 className="font-bold text-base text-slate-900">
+              {editingId ? 'Editar Produto' : 'Cadastrar Novo Produto'}
+            </h2>
+            <div className="flex items-center gap-2">
+              <label className="text-xs font-semibold text-slate-600">Usar em:</label>
+              <select
+                value={productScopeStoreId}
+                onChange={(e) => setProductScopeStoreId(e.target.value)}
+                className="rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-xs font-semibold text-slate-800"
+              >
+                <option value="GLOBAL">Todas as Lojas (Global)</option>
+                {stores.map((st) => (
+                  <option key={st.id} value={st.id}>
+                    Loja: {st.storeLabel}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
             <div className="sm:col-span-2">
@@ -418,12 +467,22 @@ export default function AdminProdutosPage() {
                     {p.isActive ? 'Ativo' : 'Inativo'}
                   </span>
                   {p.shopifyStoreLabel ? (
-                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 truncate max-w-[140px]">
-                      {p.shopifyStoreLabel}
-                    </span>
+                    <>
+                      <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 truncate max-w-[140px]">
+                        {p.shopifyStoreLabel}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleMakeGlobal(p)}
+                        title="Tornar global para aparecer como Todas as Lojas"
+                        className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 hover:bg-blue-100 cursor-pointer"
+                      >
+                        Liberar p/ todas
+                      </button>
+                    </>
                   ) : (
-                    <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-slate-50 text-slate-400">
-                      Manual
+                    <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
+                      Todas as Lojas
                     </span>
                   )}
                   {p.sku && (

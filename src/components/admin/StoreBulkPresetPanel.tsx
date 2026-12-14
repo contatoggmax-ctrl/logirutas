@@ -45,21 +45,20 @@ export function StoreBulkPresetPanel({
     setCustomImage('');
   }, [store]);
 
+  const loadAllProducts = React.useCallback(async () => {
+    const res = await fetch('/api/admin/products?active=1');
+    const data = await res.json();
+    const list: Product[] = (data.products || []).slice().sort((a: Product, b: Product) => {
+      const rank = (p: Product) =>
+        !p.shopifyStoreId || !p.shopifyProductId ? 0 : p.shopifyStoreId === store.id ? 1 : 2;
+      return rank(a) - rank(b);
+    });
+    setProducts(list);
+  }, [store.id]);
+
   useEffect(() => {
-    if (!open) return;
-    (async () => {
-      const res = await fetch(
-        `/api/admin/products?active=1&shopifyStoreId=${encodeURIComponent(store.id)}`
-      );
-      const data = await res.json();
-      let list: Product[] = data.products || [];
-      if (list.length === 0) {
-        const all = await fetch('/api/admin/products?active=1').then((r) => r.json());
-        list = all.products || [];
-      }
-      setProducts(list);
-    })();
-  }, [open, store.id]);
+    loadAllProducts();
+  }, [loadAllProducts, open]);
 
   useEffect(() => {
     if (selectedIds.length > 0) setScope('SELECTED');
@@ -117,11 +116,22 @@ export function StoreBulkPresetPanel({
           : `${data.updatedCount} pedido(s) atualizado(s)${saveAsDefault ? ' e predefinição da loja salva' : ''}!`,
         'success'
       );
+      await loadAllProducts();
+      if (data.store?.defaultProductId) {
+        setProductId(data.store.defaultProductId);
+        setCustomName('');
+        setCustomImage('');
+      }
       onApplied();
     } finally {
       setBusy(false);
     }
   };
+
+  const defaultProdName = useMemo(
+    () => products.find((p) => p.id === store.defaultProductId)?.nameEs || null,
+    [products, store.defaultProductId]
+  );
 
   const triBtn = (val: TriState, cur: TriState, set: (v: TriState) => void, label: string) => (
     <button
@@ -152,7 +162,7 @@ export function StoreBulkPresetPanel({
             </p>
             <p className="text-[11px] text-slate-500">
               {hasPreset
-                ? `Ativo: ${store.defaultProductId ? 'produto padrão' : 'produto original'}${store.defaultPartnerHandoff ? ' • Parceira +24h' : ''}${store.defaultAbsentRetry ? ' • 3 Tentativas' : ''} — aplicado automaticamente em novos pedidos.`
+                ? `Ativo: ${defaultProdName || (store.defaultProductId ? 'produto padrão' : 'produto original')}${store.defaultPartnerHandoff ? ' • Parceira +24h' : ''}${store.defaultAbsentRetry ? ' • 3 Tentativas' : ''} — aplicado automaticamente em novos pedidos.`
                 : 'Defina produto, transporte parceiro e tentativas para todos os pedidos desta loja.'}
             </p>
           </div>
@@ -170,7 +180,7 @@ export function StoreBulkPresetPanel({
             {/* Product */}
             <div className="lg:col-span-5 space-y-2">
               <label className="block text-[11px] font-semibold text-slate-700">
-                Produto exibido ao cliente
+                Produto exibido ao cliente (qualquer produto do catálogo)
               </label>
               <div className="flex items-center gap-2">
                 {chosen?.imageUrl ? (
@@ -194,10 +204,14 @@ export function StoreBulkPresetPanel({
                   className="flex-1 h-9 rounded-md border border-slate-200 bg-white px-2.5 text-xs"
                 >
                   <option value="KEEP">Manter produto original de cada pedido</option>
-                  <option value="NEW">+ Criar novo produto agora</option>
+                  <option value="NEW">+ Criar novo produto global agora</option>
                   {products.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.nameEs}
+                      {!p.shopifyStoreId || !p.shopifyProductId
+                        ? `[Global] ${p.nameEs}`
+                        : p.shopifyStoreLabel
+                          ? `[${p.shopifyStoreLabel}] ${p.nameEs}`
+                          : p.nameEs}
                     </option>
                   ))}
                 </select>

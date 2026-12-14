@@ -38,13 +38,16 @@ export function ShipmentItemsEditor({
       }))
     );
     (async () => {
-      const q = shipment.shopifyStoreId
-        ? `/api/admin/products?active=1&shopifyStoreId=${encodeURIComponent(shipment.shopifyStoreId)}`
-        : '/api/admin/products?active=1';
-      let list: Product[] = (await fetch(q).then((r) => r.json())).products || [];
-      if (list.length === 0 && shipment.shopifyStoreId) {
-        list = (await fetch('/api/admin/products?active=1').then((r) => r.json())).products || [];
-      }
+      const data = await fetch('/api/admin/products?active=1').then((r) => r.json());
+      const list: Product[] = (data.products || []).slice().sort((a: Product, b: Product) => {
+        const rank = (p: Product) =>
+          !p.shopifyStoreId || !p.shopifyProductId
+            ? 0
+            : p.shopifyStoreId === shipment.shopifyStoreId
+              ? 1
+              : 2;
+        return rank(a) - rank(b);
+      });
       setProducts(list);
     })();
   }, [editing, shipment]);
@@ -155,7 +158,11 @@ export function ShipmentItemsEditor({
                     <option value="">Personalizado / original</option>
                     {products.map((p) => (
                       <option key={p.id} value={p.id}>
-                        {p.nameEs}
+                        {!p.shopifyStoreId || !p.shopifyProductId
+                          ? `[Global] ${p.nameEs}`
+                          : p.shopifyStoreLabel
+                            ? `[${p.shopifyStoreLabel}] ${p.nameEs}`
+                            : p.nameEs}
                       </option>
                     ))}
                   </select>

@@ -75,13 +75,8 @@ export default function NovoRastreioPage() {
       try {
         const initCountry: CountryCode = selectedStore?.defaultCountry || 'MX';
         setCountryCode(initCountry);
-        const prodQuery =
-          selectedStoreId && selectedStoreId !== 'ALL'
-            ? `/api/admin/products?active=1&shopifyStoreId=${encodeURIComponent(selectedStoreId)}`
-            : '/api/admin/products?active=1';
-
         const [prodRes, smRes, codeRes] = await Promise.all([
-          fetch(prodQuery),
+          fetch('/api/admin/products?active=1'),
           fetch('/api/admin/shipping-models'),
           fetch(`/api/admin/shipments/generate-code?country=${initCountry}`)
         ]);
@@ -89,12 +84,17 @@ export default function NovoRastreioPage() {
         const smData = await smRes.json();
         const codeData = await codeRes.json();
 
-        let loadedProds: Product[] = prodData.products || [];
-        if (loadedProds.length === 0 && selectedStoreId !== 'ALL') {
-          const fallbackRes = await fetch('/api/admin/products?active=1');
-          const fallbackData = await fallbackRes.json();
-          loadedProds = fallbackData.products || [];
-        }
+        const loadedProds: Product[] = (prodData.products || [])
+          .slice()
+          .sort((a: Product, b: Product) => {
+            const rank = (p: Product) =>
+              !p.shopifyStoreId || !p.shopifyProductId
+                ? 0
+                : p.shopifyStoreId === selectedStoreId
+                  ? 1
+                  : 2;
+            return rank(a) - rank(b);
+          });
         setProducts(loadedProds);
         const activeSms: ShippingModel[] = (smData.models || []).filter(
           (m: ShippingModel) => m.isActive

@@ -27,9 +27,20 @@ export async function PATCH(
         .filter(Boolean);
     }
 
+    const nextStoreId =
+      body.shopifyStoreId !== undefined
+        ? body.shopifyStoreId &&
+          body.shopifyStoreId !== 'ALL' &&
+          body.shopifyStoreId !== 'GLOBAL' &&
+          body.shopifyStoreId !== 'MANUAL'
+          ? String(body.shopifyStoreId)
+          : null
+        : existing.shopifyStoreId ?? null;
+
     await db.execute({
       sql: `UPDATE products
-            SET name_es = ?,
+            SET shopify_store_id = ?,
+                name_es = ?,
                 internal_name_pt = ?,
                 sku = ?,
                 image_url = ?,
@@ -38,6 +49,7 @@ export async function PATCH(
                 updated_at = ?
             WHERE id = ?`,
       args: [
+        nextStoreId,
         body.nameEs !== undefined ? String(body.nameEs).trim() : existing.nameEs,
         body.internalNamePt !== undefined
           ? body.internalNamePt

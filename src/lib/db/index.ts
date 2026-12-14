@@ -249,6 +249,12 @@ export async function getDb(): Promise<Client> {
           )
           WHERE shopify_store_id IS NULL AND shopify_product_id IS NOT NULL
         `);
+        // Ensure all manually created products (without shopify_product_id) are global across all stores so they never disappear when switching store dashboards
+        await client.execute(`
+          UPDATE products
+          SET shopify_store_id = NULL
+          WHERE shopify_product_id IS NULL AND shopify_store_id IS NOT NULL
+        `);
         // Reset any shipments on real stores that previously got synthetic 'synced_%' or 'local_%' without a real Shopify fulfillment ID
         await client.execute(`
           UPDATE shipments

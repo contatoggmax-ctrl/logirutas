@@ -42,12 +42,9 @@ export async function POST(req: NextRequest) {
         sql: `INSERT INTO products (
           id, shopify_store_id, shopify_product_id, name_es, internal_name_pt, sku, image_url,
           variants_json, is_active, created_at, updated_at
-        ) VALUES (?, ?, NULL, ?, ?, NULL, ?, ?, 1, ?, ?)`,
+        ) VALUES (?, NULL, NULL, ?, ?, NULL, ?, ?, 1, ?, ?)`,
         args: [
           newProdId,
-          shopifyStoreId && shopifyStoreId !== 'ALL' && shopifyStoreId !== 'MANUAL'
-            ? shopifyStoreId
-            : null,
           customName,
           customName,
           customImg,

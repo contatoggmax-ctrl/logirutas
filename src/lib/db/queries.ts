@@ -245,9 +245,11 @@ export async function listProducts(
   }
   if (shopifyStoreId && shopifyStoreId !== 'ALL') {
     if (shopifyStoreId === 'MANUAL') {
-      clauses.push('p.shopify_store_id IS NULL');
+      clauses.push('(p.shopify_store_id IS NULL OR p.shopify_product_id IS NULL)');
     } else {
-      clauses.push('p.shopify_store_id = ?');
+      clauses.push(
+        '(p.shopify_store_id IS NULL OR p.shopify_product_id IS NULL OR p.shopify_store_id = ?)'
+      );
       args.push(shopifyStoreId);
     }
   }
@@ -258,7 +260,7 @@ export async function listProducts(
           FROM products p
           LEFT JOIN shopify_stores st ON st.id = p.shopify_store_id
           ${whereSql}
-          ORDER BY p.created_at DESC`,
+          ORDER BY CASE WHEN p.shopify_store_id IS NULL OR p.shopify_product_id IS NULL THEN 0 ELSE 1 END, p.created_at DESC`,
     args
   });
   return res.rows.map(mapProduct);
