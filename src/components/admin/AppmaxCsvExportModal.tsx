@@ -1,15 +1,17 @@
 'use client';
 
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Download,
   FileSpreadsheet,
   X,
   CheckCircle2,
   Upload,
-  Wand2
+  Wand2,
+  Store
 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
+import { useAdminStore } from '@/components/admin/AdminStoreContext';
 
 type MatchKey = 'EMAIL' | 'ORDER_ID' | 'CPF' | 'SHOPIFY_ID' | 'FULL_EXCEL';
 type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
@@ -24,6 +26,8 @@ interface CsvChunk {
 interface StoreShipmentOption {
   id: string;
   trackingCode: string;
+  shopifyStoreId?: string | null;
+  shopifyStoreLabel?: string;
   shopifyOrderNumber: string;
   customerName: string;
   customerEmail: string;
@@ -45,7 +49,11 @@ export function AppmaxCsvExportModal({
   selectedIds: string[];
 }) {
   const { toast } = useToast();
+  const { stores, realStores } = useAdminStore();
   const [tab, setTab] = useState<ModalTab>('DIRECT_EXPORT');
+
+  // Store filter inside modal ("ALL" = Geral across all connected stores, or a single store ID)
+  const [filterStoreId, setFilterStoreId] = useState<string>(shopifyStoreId || 'ALL');
 
   // Direct Export State
   const [matchKey, setMatchKey] = useState<MatchKey>('EMAIL');
@@ -55,6 +63,7 @@ export function AppmaxCsvExportModal({
   const [loading, setLoading] = useState(false);
   const [totalValid, setTotalValid] = useState(0);
   const [skippedCount, setSkippedCount] = useState(0);
+  const [storeBreakdown, setStoreBreakdown] = useState<Array<{ label: string; count: number }>>([]);
   const [sampleLines, setSampleLines] = useState<string[]>([]);
   const [chunks, setChunks] = useState<CsvChunk[]>([]);
 
@@ -65,11 +74,30 @@ export function AppmaxCsvExportModal({
   const [storeShipments, setStoreShipments] = useState<StoreShipmentOption[]>([]);
   const [matchingBusy, setMatchingBusy] = useState(false);
 
+  const activeStoreLabel = useMemo(() => {
+    if (filterStoreId === 'ALL') {
+      return realStores.length > 0
+        ? `Geral (${realStores.length} lojas conectadas)`
+        : 'Geral (Todas as lojas)';
+    }
+    if (filterStoreId === 'MANUAL') return 'Envios Manuais';
+    const found = stores.find((s) => s.id === filterStoreId);
+    return found ? found.storeLabel : storeLabel;
+  }, [filterStoreId, realStores.length, stores, storeLabel]);
+
   useEffect(() => {
     if (open) {
       setScope(selectedIds.length > 0 ? 'SELECTED' : 'ALL');
+      // If user uses 1 Appmax for multiple stores, default to "ALL" (Geral) unless rows are manually checked
+      if (selectedIds.length > 0) {
+        setFilterStoreId(shopifyStoreId || 'ALL');
+      } else if (realStores.length > 1) {
+        setFilterStoreId('ALL');
+      } else {
+        setFilterStoreId(shopifyStoreId || 'ALL');
+      }
     }
-  }, [open, selectedIds.length]);
+  }, [open, selectedIds.length, realStores.length, shopifyStoreId]);
 
   const generatePreview = useCallback(async () => {
     if (!open || tab !== 'DIRECT_EXPORT') return;
@@ -82,7 +110,7 @@ export function AppmaxCsvExportModal({
           matchKey,
           scope,
           includeHeader,
-          shopifyStoreId,
+          shopifyStoreId: filterStoreId,
           days,
           shipmentIds: selectedIds
         })
@@ -91,6 +119,7 @@ export function AppmaxCsvExportModal({
       if (res.ok && data.ok) {
         setTotalValid(data.totalValid || 0);
         setSkippedCount(data.skippedCount || 0);
+        setStoreBreakdown(data.storeBreakdown || []);
         setSampleLines(data.sampleLines || []);
         setChunks(data.chunks || []);
       } else {
@@ -99,11 +128,70 @@ export function AppmaxCsvExportModal({
     } finally {
       setLoading(false);
     }
-  }, [open, tab, matchKey, scope, includeHeader, shopifyStoreId, days, selectedIds, toast]);
+  }, [open, tab, matchKey, scope, includeHeader, filterStoreId, days, selectedIds, toast]);
 
   useEffect(() => {
     generatePreview();
   }, [generatePreview]);
+
+  const runAppmaxMatch = useCallback(
+    async (parsedIds: string[], targetStoreId: string, labelForToast: string) => {
+      if (parsedIds.length === 0) return;
+      setMatchingBusy(true);
+      try {
+        const res = await fetch('/api/admin/shipments/export-appmax', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'MATCH_APPMAX_IDS',
+            appmaxIds: parsedIds,
+            shopifyStoreId: targetStoreId
+          })
+        });
+        const data = await res.json();
+        if (res.ok && data.ok) {
+          const ships: StoreShipmentOption[] = data.shipments || [];
+          setStoreShipments(ships);
+
+          const nextMap: Record<string, string> = { ...(data.matchedMap || {}) };
+          // For any IDs not matched via raw metadata, pre-suggest sequential newest shipments so rows are ready
+          const usedCodes = new Set(Object.values(nextMap));
+          let cursor = 0;
+          for (const aid of parsedIds) {
+            if (!nextMap[aid]) {
+              while (cursor < ships.length && usedCodes.has(ships[cursor].trackingCode)) {
+                cursor++;
+              }
+              if (cursor < ships.length) {
+                nextMap[aid] = ships[cursor].trackingCode;
+                usedCodes.add(ships[cursor].trackingCode);
+                cursor++;
+              }
+            }
+          }
+          setCodeByAppmaxId(nextMap);
+          const exactCount = Object.keys(data.matchedMap || {}).length;
+          toast(
+            exactCount > 0
+              ? `${parsedIds.length} pedido(s) lidos (${exactCount} vinculados automaticamente via Shopify em ${labelForToast})!`
+              : `${parsedIds.length} ID(s) lidos da Appmax usando ${labelForToast}! Confira e baixe.`,
+            'success'
+          );
+        }
+      } finally {
+        setMatchingBusy(false);
+      }
+    },
+    [toast]
+  );
+
+  // If user switches store filter after already uploading an Appmax file, re-match against that scope
+  useEffect(() => {
+    if (open && tab === 'COMPLETE_APPMAX_FILE' && appmaxIds.length > 0) {
+      runAppmaxMatch(appmaxIds, filterStoreId, activeStoreLabel);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [filterStoreId]);
 
   const handleUploadAppmaxTemplate = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -136,50 +224,7 @@ export function AppmaxCsvExportModal({
     }
 
     setAppmaxIds(parsedIds);
-    setMatchingBusy(true);
-    try {
-      const res = await fetch('/api/admin/shipments/export-appmax', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          action: 'MATCH_APPMAX_IDS',
-          appmaxIds: parsedIds,
-          shopifyStoreId
-        })
-      });
-      const data = await res.json();
-      if (res.ok && data.ok) {
-        const ships: StoreShipmentOption[] = data.shipments || [];
-        setStoreShipments(ships);
-
-        const nextMap: Record<string, string> = { ...(data.matchedMap || {}) };
-        // For any IDs not matched via raw metadata, pre-suggest sequential newest store shipments so 100% of rows are ready!
-        const usedCodes = new Set(Object.values(nextMap));
-        let cursor = 0;
-        for (const aid of parsedIds) {
-          if (!nextMap[aid]) {
-            while (cursor < ships.length && usedCodes.has(ships[cursor].trackingCode)) {
-              cursor++;
-            }
-            if (cursor < ships.length) {
-              nextMap[aid] = ships[cursor].trackingCode;
-              usedCodes.add(ships[cursor].trackingCode);
-              cursor++;
-            }
-          }
-        }
-        setCodeByAppmaxId(nextMap);
-        const exactCount = Object.keys(data.matchedMap || {}).length;
-        toast(
-          exactCount > 0
-            ? `${parsedIds.length} pedido(s) lidos (${exactCount} vinculados automaticamente via metadados Shopify)! Confira e baixe.`
-            : `${parsedIds.length} ID(s) lidos da Appmax e preenchidos com os rastreios de ${storeLabel}! Confira abaixo e baixe.`,
-          'success'
-        );
-      }
-    } finally {
-      setMatchingBusy(false);
-    }
+    await runAppmaxMatch(parsedIds, filterStoreId, activeStoreLabel);
   };
 
   const handleDownloadCompletedAppmaxFile = () => {
@@ -250,7 +295,7 @@ export function AppmaxCsvExportModal({
                 Central CSV Appmax Internacional
               </h2>
               <p className="text-xs text-slate-500">
-                Loja: <strong>{storeLabel}</strong> • Padrão oficial Appmax (2 colunas, até 5.000 linhas)
+                Escopo atual: <strong>{activeStoreLabel}</strong> • Padrão Appmax (2 colunas, até 5.000 linhas)
               </p>
             </div>
           </div>
@@ -263,8 +308,34 @@ export function AppmaxCsvExportModal({
           </button>
         </div>
 
+        {/* Store Scope Selector (Geral across all connected stores OR filter 1 store) */}
+        <div className="px-5 py-2.5 border-b border-slate-200 bg-blue-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 shrink-0">
+          <label className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-800 shrink-0">
+            <Store className="w-3.5 h-3.5 text-blue-700" />
+            Lojas incluídas na Appmax:
+          </label>
+          <select
+            value={filterStoreId}
+            onChange={(e) => {
+              setFilterStoreId(e.target.value);
+              if (scope === 'SELECTED') setScope('ALL');
+            }}
+            className="flex-1 sm:max-w-sm h-8 rounded-lg border border-blue-200 bg-white px-2.5 text-xs font-semibold text-slate-900"
+          >
+            <option value="ALL">
+              Geral — Todas as Lojas Conectadas ({realStores.length} lojas)
+            </option>
+            {realStores.map((st) => (
+              <option key={st.id} value={st.id}>
+                Somente Loja: {st.storeLabel} ({st.defaultCountry})
+              </option>
+            ))}
+            <option value="MANUAL">Somente Envios Manuais (Sem loja)</option>
+          </select>
+        </div>
+
         {/* Mode Switcher Tabs */}
-        <div className="px-5 pt-3.5 flex flex-wrap gap-2 border-b border-slate-100 pb-3 shrink-0 bg-slate-50/60">
+        <div className="px-5 pt-3 flex flex-wrap gap-2 border-b border-slate-100 pb-3 shrink-0 bg-slate-50/60">
           <button
             type="button"
             onClick={() => setTab('DIRECT_EXPORT')}
@@ -304,7 +375,7 @@ export function AppmaxCsvExportModal({
                     className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
                   >
                     <option value="EMAIL">
-                      Importar por: E-mail (Recomendado — não precisa dos IDs 13545... da Appmax!)
+                      Importar por: E-mail (Recomendado — preenche várias lojas de uma vez!)
                     </option>
                     <option value="CPF">
                       Importar por: Documento de identificação (sem máscara)
@@ -313,7 +384,7 @@ export function AppmaxCsvExportModal({
                       Importar por: ID do pedido
                     </option>
                     <option value="FULL_EXCEL">
-                      Planilha Completa p/ Conferência no Excel (Todas as colunas + Link)
+                      Planilha Completa p/ Conferência no Excel (Todas as colunas + Link + Loja)
                     </option>
                   </select>
                 </div>
@@ -327,7 +398,7 @@ export function AppmaxCsvExportModal({
                     onChange={(e) => setScope(e.target.value as ExportScope)}
                     className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs text-slate-800"
                   >
-                    <option value="ALL">Todos os pedidos ({storeLabel})</option>
+                    <option value="ALL">Todos os pedidos ({activeStoreLabel})</option>
                     <option value="SYNCED_ONLY">Apenas já Processados / Sincronizados</option>
                     {selectedIds.length > 0 && (
                       <option value="SELECTED">
@@ -375,13 +446,17 @@ export function AppmaxCsvExportModal({
 
               {/* Live Preview */}
               <div className="rounded-xl bg-slate-900 text-slate-100 p-3.5 space-y-2">
-                <div className="flex items-center justify-between text-[11px]">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
                   <span className="font-semibold text-emerald-300">
                     {loading
                       ? 'Gerando prévia...'
                       : `${totalValid} pedido(s) prontos no arquivo${skippedCount > 0 ? ` (${skippedCount} sem este dado)` : ''}`}
                   </span>
-                  <span className="text-slate-400 font-mono">2 colunas • máx. 5.000 linhas</span>
+                  <span className="text-slate-400 font-mono">
+                    {storeBreakdown.length > 0
+                      ? storeBreakdown.map((b) => `${b.label}: ${b.count}`).join(' • ')
+                      : '2 colunas • máx. 5.000 linhas'}
+                  </span>
                 </div>
                 <pre className="text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
                   {sampleLines.length > 0
@@ -399,7 +474,7 @@ export function AppmaxCsvExportModal({
                   <p>
                     1. Naquela mesma tela da Appmax, em <strong>&ldquo;Importar por:&rdquo;</strong>, escolha{' '}
                     <strong>{matchKeyLabel}</strong>.<br />
-                    2. Anexe o arquivo <code>.csv</code> baixado abaixo e clique em <strong>Enviar</strong> — a Appmax já atualiza todos os pedidos pendentes dessa loja automaticamente!
+                    2. Anexe o arquivo <code>.csv</code> baixado abaixo e clique em <strong>Enviar</strong> — a Appmax cruza e preenche os pedidos pendentes de todas as lojas selecionadas automaticamente!
                   </p>
                 </div>
               )}
@@ -408,11 +483,11 @@ export function AppmaxCsvExportModal({
             <div className="space-y-4">
               <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-4 text-center space-y-2">
                 <p className="text-xs font-semibold text-slate-800">
-                  Suba o arquivo <code>.csv</code> de pendentes que você baixou da Appmax (ex.: com os IDs <code>135457782</code>...)
+                  Suba o arquivo <code>.csv</code> de pendentes baixado da Appmax (ex.: com IDs <code>135457782</code>...) — vamos pesquisar em <strong>{activeStoreLabel}</strong>
                 </p>
                 <label className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-4 py-2.5 cursor-pointer">
                   <Upload className="w-3.5 h-3.5" />
-                  {matchingBusy ? 'Cruzando pedidos...' : 'Selecionar CSV Baixado da Appmax'}
+                  {matchingBusy ? 'Pesquisando nas lojas...' : 'Selecionar CSV Baixado da Appmax'}
                   <input
                     type="file"
                     accept=".csv,text/csv"
@@ -429,7 +504,7 @@ export function AppmaxCsvExportModal({
                 <div className="space-y-2.5">
                   <div className="flex items-center justify-between">
                     <span className="text-xs font-bold text-slate-800">
-                      {appmaxIds.length} ID(s) do arquivo Appmax → Códigos de Rastreio ({storeLabel}):
+                      {appmaxIds.length} ID(s) Appmax → Rastreios ({activeStoreLabel}):
                     </span>
                     <button
                       type="button"
@@ -468,7 +543,7 @@ export function AppmaxCsvExportModal({
                           <option value="">-- Selecionar pedido / código --</option>
                           {storeShipments.map((s) => (
                             <option key={s.id} value={s.trackingCode}>
-                              {s.trackingCode} — {s.shopifyOrderNumber || 'Manual'} ({s.customerName})
+                              {s.trackingCode} — [{s.shopifyStoreLabel || 'Manual'}] {s.shopifyOrderNumber || 'Manual'} ({s.customerName})
                             </option>
                           ))}
                         </select>

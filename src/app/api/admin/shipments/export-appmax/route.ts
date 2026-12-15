@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { getPortalSettings, getShopifyStoreById } from '@/lib/db/queries';
+import { getPortalSettings, getShopifyStoreById, listShopifyStores } from '@/lib/db/queries';
 import { isDemoToken, shopifyAdminFetch } from '@/lib/shopify/client';
+import { ShopifyStore } from '@/lib/types';
 
 type MatchKey = 'EMAIL' | 'ORDER_ID' | 'SHOPIFY_ID' | 'CPF' | 'FULL_EXCEL';
 type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
@@ -20,12 +21,97 @@ function getAppmaxHeaderForKey(): string {
   return OFFICIAL_APPMAX_HEADER;
 }
 
+function appendStoreFilterClauses(
+  shopifyStoreId: string,
+  clauses: string[],
+  args: (string | number)[]
+) {
+  if (shopifyStoreId === 'MANUAL') {
+    clauses.push('s.shopify_store_id IS NULL');
+    clauses.push("s.id NOT LIKE 'ship-demo-%'");
+  } else if (shopifyStoreId && shopifyStoreId !== 'ALL') {
+    clauses.push('s.shopify_store_id = ?');
+    args.push(shopifyStoreId);
+  } else {
+    // Geral (ALL): combine all real connected stores + real manual shipments, excluding seeded demo stores/shipments
+    clauses.push("s.id NOT LIKE 'ship-demo-%'");
+    clauses.push(
+      "(s.shopify_store_id IS NULL OR (st.access_token IS NOT NULL AND st.access_token NOT LIKE 'shpat_demo%' AND st.access_token != 'PENDING_OAUTH'))"
+    );
+  }
+}
+
+async function scanStoreOrdersForAppmaxIds(
+  store: ShopifyStore
+): Promise<Array<{ shopifyOrderId: string; rawJson: string }>> {
+  const candidateOrders: Array<{ shopifyOrderId: string; rawJson: string }> = [];
+
+  const gqlScan = await shopifyAdminFetch<{
+    data?: {
+      orders?: {
+        nodes?: Array<{
+          legacyResourceId: string;
+          name?: string;
+          email?: string | null;
+          note?: string | null;
+          tags?: string[];
+          customAttributes?: Array<{ key?: string; value?: string | null }>;
+        }>;
+      };
+    };
+  }>(store, '/graphql.json', {
+    method: 'POST',
+    body: JSON.stringify({
+      query: `
+        query AppmaxScanOrders {
+          orders(first: 80, sortKey: CREATED_AT, reverse: true) {
+            nodes {
+              legacyResourceId
+              name
+              email
+              note
+              tags
+              customAttributes {
+                key
+                value
+              }
+            }
+          }
+        }
+      `
+    })
+  }).catch(() => null);
+
+  if (gqlScan?.data?.orders?.nodes) {
+    for (const n of gqlScan.data.orders.nodes) {
+      candidateOrders.push({
+        shopifyOrderId: String(n.legacyResourceId || ''),
+        rawJson: JSON.stringify(n)
+      });
+    }
+    return candidateOrders;
+  }
+
+  const restOrders = await shopifyAdminFetch<{ orders?: Array<Record<string, unknown>> }>(
+    store,
+    '/orders.json?status=any&limit=150'
+  ).catch(() => null);
+  for (const ord of restOrders?.orders || []) {
+    candidateOrders.push({
+      shopifyOrderId: String(ord.id || ''),
+      rawJson: JSON.stringify(ord)
+    });
+  }
+
+  return candidateOrders;
+}
+
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
     const db = await getDb();
 
-    // Special Action: Match uploaded Appmax template IDs (e.g. 135457782) against store shipments & Shopify raw order metadata
+    // Special Action: Match uploaded Appmax template IDs (e.g. 135457782) against 1 store OR all connected stores (Geral)
     if (body.action === 'MATCH_APPMAX_IDS') {
       const appmaxIds: string[] = Array.isArray(body.appmaxIds)
         ? body.appmaxIds
@@ -34,26 +120,26 @@ export async function POST(req: NextRequest) {
         : [];
       const shopifyStoreId: string = body.shopifyStoreId ? String(body.shopifyStoreId).trim() : 'ALL';
 
-      const storeFilterSql =
-        shopifyStoreId && shopifyStoreId !== 'ALL' && shopifyStoreId !== 'MANUAL'
-          ? 'WHERE s.shopify_store_id = ?'
-          : '';
-      const storeArgs =
-        shopifyStoreId && shopifyStoreId !== 'ALL' && shopifyStoreId !== 'MANUAL'
-          ? [shopifyStoreId]
-          : [];
+      const matchClauses: string[] = [];
+      const matchArgs: (string | number)[] = [];
+      appendStoreFilterClauses(shopifyStoreId, matchClauses, matchArgs);
+      const storeFilterSql = matchClauses.length > 0 ? `WHERE ${matchClauses.join(' AND ')}` : '';
 
-      let shipRes = await db.execute({
-        sql: `SELECT s.id, s.tracking_code, s.shopify_order_id, s.shopify_order_number,
-                     s.customer_name, s.customer_email, s.gateway_order_id, s.internal_notes, s.created_at
-              FROM shipments s
-              ${storeFilterSql}
-              ORDER BY s.created_at DESC
-              LIMIT 500`,
-        args: storeArgs
-      });
+      const queryLocalShipments = () =>
+        db.execute({
+          sql: `SELECT s.id, s.tracking_code, s.shopify_store_id, st.store_label AS shopify_store_label,
+                       s.shopify_order_id, s.shopify_order_number,
+                       s.customer_name, s.customer_email, s.gateway_order_id, s.internal_notes, s.created_at
+                FROM shipments s
+                LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
+                ${storeFilterSql}
+                ORDER BY s.created_at DESC
+                LIMIT 1000`,
+          args: matchArgs
+        });
 
-      // If a real Shopify store is selected and some Appmax IDs aren't matched yet, scan Shopify orders raw JSON (notes, attributes, tags, payment references)
+      let shipRes = await queryLocalShipments();
+
       const matchedMap: Record<string, string> = {};
       for (const r of shipRes.rows) {
         const gw = r.gateway_order_id ? String(r.gateway_order_id).trim() : '';
@@ -63,93 +149,45 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      if (
-        Object.keys(matchedMap).length < appmaxIds.length &&
-        shopifyStoreId &&
-        shopifyStoreId !== 'ALL' &&
-        shopifyStoreId !== 'MANUAL'
-      ) {
-        const store = await getShopifyStoreById(shopifyStoreId);
-        if (store && !isDemoToken(store.accessToken)) {
-          // 1. Try GraphQL first (works on post-Dec-2026 apps where REST /orders.json is blocked)
-          const gqlScan = await shopifyAdminFetch<{
-            data?: {
-              orders?: {
-                nodes?: Array<{
-                  legacyResourceId: string;
-                  note?: string | null;
-                  tags?: string[];
-                  customAttributes?: Array<{ key?: string; value?: string | null }>;
-                }>;
-              };
-            };
-          }>(store, '/graphql.json', {
-            method: 'POST',
-            body: JSON.stringify({
-              query: `
-                query AppmaxScanOrders {
-                  orders(first: 60, sortKey: CREATED_AT, reverse: true) {
-                    nodes {
-                      legacyResourceId
-                      note
-                      tags
-                      customAttributes {
-                        key
-                        value
-                      }
-                    }
-                  }
-                }
-              `
-            })
-          }).catch(() => null);
-
-          const candidateOrders: Array<{ shopifyOrderId: string; rawJson: string }> = [];
-
-          if (gqlScan?.data?.orders?.nodes) {
-            for (const n of gqlScan.data.orders.nodes) {
-              candidateOrders.push({
-                shopifyOrderId: String(n.legacyResourceId || ''),
-                rawJson: JSON.stringify(n)
-              });
-            }
-          } else {
-            const restOrders = await shopifyAdminFetch<{ orders?: Array<Record<string, unknown>> }>(
-              store,
-              '/orders.json?status=any&limit=150'
-            ).catch(() => null);
-            for (const ord of restOrders?.orders || []) {
-              candidateOrders.push({
-                shopifyOrderId: String(ord.id || ''),
-                rawJson: JSON.stringify(ord)
-              });
-            }
+      if (Object.keys(matchedMap).length < appmaxIds.length && shopifyStoreId !== 'MANUAL') {
+        let storesToScan: ShopifyStore[] = [];
+        if (shopifyStoreId === 'ALL') {
+          const allStores = await listShopifyStores();
+          storesToScan = allStores.filter(
+            (st) => !isDemoToken(st.accessToken) && st.accessToken !== 'PENDING_OAUTH'
+          );
+        } else {
+          const single = await getShopifyStoreById(shopifyStoreId);
+          if (single && !isDemoToken(single.accessToken) && single.accessToken !== 'PENDING_OAUTH') {
+            storesToScan = [single];
           }
+        }
 
-          for (const ord of candidateOrders) {
-            for (const targetAppmaxId of appmaxIds) {
-              if (matchedMap[targetAppmaxId]) continue;
-              if (ord.rawJson.includes(targetAppmaxId)) {
-                await db
-                  .execute({
-                    sql: 'UPDATE shipments SET gateway_order_id = ? WHERE shopify_store_id = ? AND shopify_order_id = ?',
-                    args: [targetAppmaxId, store.id, ord.shopifyOrderId]
-                  })
-                  .catch(() => {});
+        if (storesToScan.length > 0) {
+          const scannedPerStore = await Promise.all(
+            storesToScan.map(async (st) => ({
+              store: st,
+              orders: await scanStoreOrdersForAppmaxIds(st)
+            }))
+          );
+
+          for (const { store, orders } of scannedPerStore) {
+            for (const ord of orders) {
+              for (const targetAppmaxId of appmaxIds) {
+                if (matchedMap[targetAppmaxId]) continue;
+                if (ord.rawJson.includes(targetAppmaxId)) {
+                  await db
+                    .execute({
+                      sql: 'UPDATE shipments SET gateway_order_id = ? WHERE shopify_store_id = ? AND shopify_order_id = ?',
+                      args: [targetAppmaxId, store.id, ord.shopifyOrderId]
+                    })
+                    .catch(() => {});
+                }
               }
             }
           }
 
-          // Re-read shipments after backfill
-          shipRes = await db.execute({
-            sql: `SELECT s.id, s.tracking_code, s.shopify_order_id, s.shopify_order_number,
-                         s.customer_name, s.customer_email, s.gateway_order_id, s.internal_notes, s.created_at
-                  FROM shipments s
-                  ${storeFilterSql}
-                  ORDER BY s.created_at DESC
-                  LIMIT 500`,
-            args: storeArgs
-          });
+          shipRes = await queryLocalShipments();
         }
       }
 
@@ -162,6 +200,8 @@ export async function POST(req: NextRequest) {
         return {
           id: String(r.id),
           trackingCode: code,
+          shopifyStoreId: r.shopify_store_id ? String(r.shopify_store_id) : null,
+          shopifyStoreLabel: r.shopify_store_label ? String(r.shopify_store_label) : 'Manual',
           shopifyOrderNumber: r.shopify_order_number ? String(r.shopify_order_number) : '',
           customerName: String(r.customer_name || ''),
           customerEmail: String(r.customer_email || ''),
@@ -203,14 +243,7 @@ export async function POST(req: NextRequest) {
       clauses.push(`s.id IN (${placeholders})`);
       args.push(...selectedIds);
     } else {
-      if (shopifyStoreId && shopifyStoreId !== 'ALL') {
-        if (shopifyStoreId === 'MANUAL') {
-          clauses.push('s.shopify_store_id IS NULL');
-        } else {
-          clauses.push('s.shopify_store_id = ?');
-          args.push(shopifyStoreId);
-        }
-      }
+      appendStoreFilterClauses(shopifyStoreId, clauses, args);
       if (scope === 'SYNCED_ONLY') {
         clauses.push("(s.shopify_sync_status = 'SYNCED' OR s.shopify_sync_status = 'MANUAL')");
       }
@@ -241,7 +274,9 @@ export async function POST(req: NextRequest) {
         : null;
     const storeSlug = storeObj
       ? storeObj.storeLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')
-      : 'logirutas';
+      : shopifyStoreId === 'MANUAL'
+        ? 'manuais'
+        : 'todas-as-lojas';
     const dateStamp = new Date().toISOString().slice(0, 10);
 
     const lines: string[] = [];
@@ -292,6 +327,7 @@ export async function POST(req: NextRequest) {
 
     // Appmax International Tracking Import Format: 2 columns, max 5,000 rows per file
     const seenKeys = new Set<string>();
+    const breakdownMap = new Map<string, number>();
 
     for (const r of res.rows) {
       const code = String(r.tracking_code || '').trim().replace(/\s+/g, '');
@@ -350,8 +386,16 @@ export async function POST(req: NextRequest) {
       if (seenKeys.has(dedupPair)) continue;
       seenKeys.add(dedupPair);
 
+      const storeLabelName = r.shopify_store_label ? String(r.shopify_store_label) : 'Manual';
+      breakdownMap.set(storeLabelName, (breakdownMap.get(storeLabelName) || 0) + 1);
+
       lines.push(`${keyVal},${code}`);
     }
+
+    const storeBreakdown = Array.from(breakdownMap.entries()).map(([label, count]) => ({
+      label,
+      count
+    }));
 
     const MAX_APPMAX_ROWS = 5000;
     const headerLine = includeHeader ? getAppmaxHeaderForKey() : null;
@@ -384,6 +428,7 @@ export async function POST(req: NextRequest) {
       ok: true,
       totalValid: lines.length,
       skippedCount,
+      storeBreakdown,
       sampleLines: previewOut,
       chunks
     });
