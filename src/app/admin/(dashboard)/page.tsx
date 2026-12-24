@@ -14,7 +14,8 @@ import {
   Package,
   AlertCircle,
   CheckCircle2,
-  FileSpreadsheet
+  FileSpreadsheet,
+  Sparkles
 } from 'lucide-react';
 import { PortalSettings, Shipment, ShippingModel } from '@/lib/types';
 import { COUNTRY_LIST } from '@/lib/constants/countries';
@@ -26,6 +27,7 @@ import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminStore } from '@/components/admin/AdminStoreContext';
 import { StoreBulkPresetPanel } from '@/components/admin/StoreBulkPresetPanel';
 import { AppmaxCsvExportModal } from '@/components/admin/AppmaxCsvExportModal';
+import { SmartBulkImportModal } from '@/components/admin/SmartBulkImportModal';
 
 interface Metrics {
   totalActive: number;
@@ -60,6 +62,7 @@ export default function AdminDashboardPage() {
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [showAppmaxExport, setShowAppmaxExport] = useState(false);
+  const [showSmartImport, setShowSmartImport] = useState(false);
 
   const [search, setSearch] = useState('');
   const [country, setCountry] = useState('ALL');
@@ -323,6 +326,14 @@ export default function AdminDashboardPage() {
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
             Exportar CSV Appmax
+          </button>
+          <button
+            type="button"
+            onClick={() => setShowSmartImport(true)}
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 hover:bg-blue-100 px-3 text-xs font-semibold text-blue-900 cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-blue-700" />
+            Importar Texto / Pedidos
           </button>
           <Link
             href="/admin/produtos"
@@ -835,6 +846,14 @@ export default function AdminDashboardPage() {
         shopifyStoreId={selectedStoreId}
         storeLabel={scopeTitle}
         selectedIds={selectedIds}
+      />
+
+      <SmartBulkImportModal
+        open={showSmartImport}
+        onClose={() => setShowSmartImport(false)}
+        shippingModels={shippingModels}
+        onImported={fetchDashboard}
+        onOpenAppmaxExport={() => setShowAppmaxExport(true)}
       />
     </div>
   );
