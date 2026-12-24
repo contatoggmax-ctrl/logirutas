@@ -12,8 +12,14 @@ import {
 } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminStore } from '@/components/admin/AdminStoreContext';
+import {
+  ALL_EXPORT_COLUMN_KEYS,
+  DEFAULT_COMPLETE_COLUMNS,
+  EXPORT_COLUMNS,
+  ExportColumnKey
+} from '@/lib/constants/exportColumns';
 
-type MatchKey = 'EMAIL' | 'ORDER_ID' | 'CPF' | 'SHOPIFY_ID' | 'FULL_EXCEL';
+type MatchKey = 'EMAIL' | 'ORDER_ID' | 'CPF' | 'SHOPIFY_ID' | 'CUSTOM';
 type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
 type ModalTab = 'COMPLETE_APPMAX_FILE' | 'DIRECT_EXPORT';
 
@@ -57,6 +63,8 @@ export function AppmaxCsvExportModal({
 
   // Direct Export State
   const [matchKey, setMatchKey] = useState<MatchKey>('EMAIL');
+  const [selectedColumns, setSelectedColumns] = useState<ExportColumnKey[]>(DEFAULT_COMPLETE_COLUMNS);
+  const [delimiter, setDelimiter] = useState<',' | ';'>(',');
   const [scope, setScope] = useState<ExportScope>(selectedIds.length > 0 ? 'SELECTED' : 'ALL');
   const [days, setDays] = useState<string>('ALL');
   const [includeHeader, setIncludeHeader] = useState<boolean>(true);
@@ -99,8 +107,24 @@ export function AppmaxCsvExportModal({
     }
   }, [open, selectedIds.length, realStores.length, shopifyStoreId]);
 
+  const toggleColumn = (key: ExportColumnKey) => {
+    setSelectedColumns((prev) => {
+      if (prev.includes(key)) {
+        return prev.filter((k) => k !== key);
+      }
+      // Keep canonical column ordering from EXPORT_COLUMNS
+      return EXPORT_COLUMNS.map((c) => c.key).filter((k) => k === key || prev.includes(k));
+    });
+  };
+
   const generatePreview = useCallback(async () => {
     if (!open || tab !== 'DIRECT_EXPORT') return;
+    if (matchKey === 'CUSTOM' && selectedColumns.length === 0) {
+      setTotalValid(0);
+      setSampleLines([]);
+      setChunks([]);
+      return;
+    }
     setLoading(true);
     try {
       const res = await fetch('/api/admin/shipments/export-appmax', {
@@ -108,6 +132,8 @@ export function AppmaxCsvExportModal({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           matchKey,
+          selectedColumns,
+          delimiter,
           scope,
           includeHeader,
           shopifyStoreId: filterStoreId,
@@ -128,7 +154,19 @@ export function AppmaxCsvExportModal({
     } finally {
       setLoading(false);
     }
-  }, [open, tab, matchKey, scope, includeHeader, filterStoreId, days, selectedIds, toast]);
+  }, [
+    open,
+    tab,
+    matchKey,
+    selectedColumns,
+    delimiter,
+    scope,
+    includeHeader,
+    filterStoreId,
+    days,
+    selectedIds,
+    toast
+  ]);
 
   useEffect(() => {
     generatePreview();
@@ -345,7 +383,7 @@ export function AppmaxCsvExportModal({
                 : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'
             }`}
           >
-            1. Exportar por E-mail em 1 Clique (Automático)
+            1. Exportar CSV (Appmax ou Personalizado)
           </button>
           <button
             type="button"
@@ -367,7 +405,7 @@ export function AppmaxCsvExportModal({
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 <div className="sm:col-span-3">
                   <label className="block text-xs font-semibold text-slate-700 mb-1">
-                    Campo &ldquo;Importar por&rdquo; na tela da Appmax
+                    Formato / O que incluir no CSV
                   </label>
                   <select
                     value={matchKey}
@@ -375,16 +413,19 @@ export function AppmaxCsvExportModal({
                     className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs font-medium text-slate-800"
                   >
                     <option value="EMAIL">
-                      Importar por: E-mail (Recomendado — preenche várias lojas de uma vez!)
+                      Appmax 2 colunas: E-mail + Código de Rastreio (Recomendado p/ Appmax)
                     </option>
                     <option value="CPF">
-                      Importar por: Documento de identificação (sem máscara)
+                      Appmax 2 colunas: CPF / Documento + Código de Rastreio
                     </option>
                     <option value="ORDER_ID">
-                      Importar por: ID do pedido
+                      Appmax 2 colunas: ID do Pedido + Código de Rastreio
                     </option>
-                    <option value="FULL_EXCEL">
-                      Planilha Completa p/ Conferência no Excel (Todas as colunas + Link + Loja)
+                    <option value="SHOPIFY_ID">
+                      Appmax 2 colunas: ID Interno Shopify + Código de Rastreio
+                    </option>
+                    <option value="CUSTOM">
+                      Personalizado / Completo (Escolher colunas: Nome, E-mail, Telefone, ID, Rastreio...)
                     </option>
                   </select>
                 </div>
@@ -426,14 +467,118 @@ export function AppmaxCsvExportModal({
                 </div>
               </div>
 
-              {matchKey !== 'FULL_EXCEL' && (
-                <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={includeHeader}
-                    onChange={(e) => setIncludeHeader(e.target.checked)}
-                    className="rounded border-slate-300"
-                  />
+              {matchKey === 'CUSTOM' && (
+                <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-slate-800">
+                      Escolha as colunas do arquivo ({selectedColumns.length} selecionadas):
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedColumns(ALL_EXPORT_COLUMN_KEYS)}
+                        className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        Completo (Tudo)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedColumns([
+                            'orderId',
+                            'customerName',
+                            'customerEmail',
+                            'customerPhone',
+                            'trackingCode'
+                          ])
+                        }
+                        className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        Contato + ID + Rastreio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSelectedColumns(['customerEmail', 'customerPhone', 'trackingCode'])
+                        }
+                        className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-semibold text-slate-700 cursor-pointer"
+                      >
+                        E-mail + Tel + Rastreio
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setSelectedColumns(['trackingCode'])}
+                        className="px-2 py-1 rounded-md border border-slate-200 bg-white hover:bg-rose-50 text-[11px] font-semibold text-rose-700 cursor-pointer"
+                      >
+                        Limpar
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {EXPORT_COLUMNS.map((col) => {
+                      const checked = selectedColumns.includes(col.key);
+                      return (
+                        <label
+                          key={col.key}
+                          className={`flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border text-[11px] font-medium cursor-pointer select-none transition-colors ${
+                            checked
+                              ? 'border-slate-900 bg-slate-900 text-white'
+                              : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-100'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleColumn(col.key)}
+                            className="sr-only"
+                          />
+                          <span className="truncate">{col.label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-200 text-xs text-slate-700">
+                    <div className="flex items-center gap-2">
+                      <span className="text-[11px] font-semibold text-slate-600">Separador:</span>
+                      <button
+                        type="button"
+                        onClick={() => setDelimiter(',')}
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
+                          delimiter === ','
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        Vírgula (,) Padrão CSV
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDelimiter(';')}
+                        className={`px-2 py-0.5 rounded text-[11px] font-semibold border cursor-pointer ${
+                          delimiter === ';'
+                            ? 'bg-slate-900 text-white border-slate-900'
+                            : 'bg-white text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        Ponto e vírgula (;) Excel BR
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              <label className="inline-flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={includeHeader}
+                  onChange={(e) => setIncludeHeader(e.target.checked)}
+                  className="rounded border-slate-300"
+                />
+                {matchKey === 'CUSTOM' ? (
+                  <span>Incluir linha de cabeçalho com os nomes das colunas escolhidas</span>
+                ) : (
                   <span>
                     Incluir cabeçalho modelo Appmax (
                     <code className="font-mono text-[11px] bg-slate-100 px-1 rounded">
@@ -441,8 +586,8 @@ export function AppmaxCsvExportModal({
                     </code>
                     )
                   </span>
-                </label>
-              )}
+                )}
+              </label>
 
               {/* Live Preview */}
               <div className="rounded-xl bg-slate-900 text-slate-100 p-3.5 space-y-2">
@@ -455,17 +600,21 @@ export function AppmaxCsvExportModal({
                   <span className="text-slate-400 font-mono">
                     {storeBreakdown.length > 0
                       ? storeBreakdown.map((b) => `${b.label}: ${b.count}`).join(' • ')
-                      : '2 colunas • máx. 5.000 linhas'}
+                      : matchKey === 'CUSTOM'
+                        ? `${selectedColumns.length} coluna(s) selecionada(s)`
+                        : '2 colunas • máx. 5.000 linhas'}
                   </span>
                 </div>
                 <pre className="text-xs font-mono text-slate-200 overflow-x-auto leading-relaxed">
-                  {sampleLines.length > 0
-                    ? sampleLines.join('\n')
-                    : 'Nenhum pedido encontrado para este filtro.'}
+                  {matchKey === 'CUSTOM' && selectedColumns.length === 0
+                    ? 'Marque pelo menos 1 coluna acima para gerar o CSV.'
+                    : sampleLines.length > 0
+                      ? sampleLines.join('\n')
+                      : 'Nenhum pedido encontrado para este filtro.'}
                 </pre>
               </div>
 
-              {matchKey !== 'FULL_EXCEL' && (
+              {matchKey !== 'CUSTOM' && (
                 <div className="rounded-xl bg-emerald-50 border border-emerald-200 p-3 text-xs text-emerald-950 space-y-1">
                   <p className="font-bold flex items-center gap-1.5">
                     <CheckCircle2 className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
@@ -567,20 +716,33 @@ export function AppmaxCsvExportModal({
           </button>
 
           {tab === 'DIRECT_EXPORT' ? (
-            chunks.map((chunk, idx) => (
+            chunks.length > 0 ? (
+              chunks.map((chunk, idx) => (
+                <button
+                  key={chunk.filename}
+                  type="button"
+                  disabled={loading || totalValid === 0}
+                  onClick={() => downloadChunk(chunk)}
+                  className="h-9 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-40"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  {chunks.length > 1
+                    ? `Baixar Parte ${idx + 1} (${chunk.lineCount} linhas)`
+                    : matchKey === 'CUSTOM'
+                      ? `Baixar CSV Personalizado (${totalValid})`
+                      : `Baixar CSV Appmax (${totalValid})`}
+                </button>
+              ))
+            ) : (
               <button
-                key={chunk.filename}
                 type="button"
-                disabled={loading || totalValid === 0}
-                onClick={() => downloadChunk(chunk)}
-                className="h-9 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-40"
+                disabled
+                className="h-9 inline-flex items-center gap-1.5 rounded-xl bg-slate-900 text-white px-4 text-xs font-bold opacity-40"
               >
                 <Download className="w-3.5 h-3.5" />
-                {chunks.length > 1
-                  ? `Baixar Parte ${idx + 1} (${chunk.lineCount} linhas)`
-                  : `Baixar CSV Appmax (${totalValid})`}
+                Selecione ao menos 1 campo
               </button>
-            ))
+            )
           ) : (
             <button
               type="button"

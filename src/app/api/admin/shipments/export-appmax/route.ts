@@ -3,12 +3,18 @@ import { getDb } from '@/lib/db';
 import { getPortalSettings, getShopifyStoreById, listShopifyStores } from '@/lib/db/queries';
 import { isDemoToken, shopifyAdminFetch } from '@/lib/shopify/client';
 import { ShopifyStore } from '@/lib/types';
+import {
+  ALL_EXPORT_COLUMN_KEYS,
+  DEFAULT_COMPLETE_COLUMNS,
+  EXPORT_COLUMNS,
+  ExportColumnKey
+} from '@/lib/constants/exportColumns';
 
-type MatchKey = 'EMAIL' | 'ORDER_ID' | 'SHOPIFY_ID' | 'CPF' | 'FULL_EXCEL';
+type MatchKey = 'EMAIL' | 'ORDER_ID' | 'SHOPIFY_ID' | 'CPF' | 'FULL_EXCEL' | 'CUSTOM';
 type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
 
-function escapeCsvCell(val: string): string {
-  if (val.includes(',') || val.includes('"') || val.includes('\n')) {
+function escapeCsvCell(val: string, delimiter: string): string {
+  if (val.includes(delimiter) || val.includes('"') || val.includes('\n') || val.includes('\r')) {
     return `"${val.replace(/"/g, '""')}"`;
   }
   return val;
@@ -258,8 +264,28 @@ export async function POST(req: NextRequest) {
     }
 
     const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+    const isCustomExport = matchKey === 'CUSTOM' || matchKey === 'FULL_EXCEL';
+    const rawCols = Array.isArray(body.selectedColumns) ? body.selectedColumns : [];
+    const activeColumns: ExportColumnKey[] = rawCols.filter((k: unknown): k is ExportColumnKey =>
+      ALL_EXPORT_COLUMN_KEYS.includes(String(k) as ExportColumnKey)
+    );
+    const chosenColumns: ExportColumnKey[] =
+      activeColumns.length > 0 ? activeColumns : DEFAULT_COMPLETE_COLUMNS;
+    const delimiter = body.delimiter === ';' ? ';' : ',';
+
+    const productsSubquery =
+      isCustomExport && chosenColumns.includes('products')
+        ? `, (SELECT GROUP_CONCAT(
+                si.quantity || 'x ' || si.product_name_es_snapshot ||
+                COALESCE(' (' || NULLIF(si.variant_label, '') || ')', ''),
+                ' | '
+              )
+              FROM shipment_items si
+              WHERE si.shipment_id = s.id) AS products_summary`
+        : '';
+
     const res = await db.execute({
-      sql: `SELECT s.*, st.store_label AS shopify_store_label
+      sql: `SELECT s.*, st.store_label AS shopify_store_label${productsSubquery}
             FROM shipments s
             LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
             ${whereSql}
@@ -282,43 +308,76 @@ export async function POST(req: NextRequest) {
     const lines: string[] = [];
     let skippedCount = 0;
 
-    if (matchKey === 'FULL_EXCEL') {
-      lines.push(
-        'Pedido,Cliente,Email,CPF_Documento,Telefone,Pais,Cidade,Codigo_Rastreio,Link_Rastreio,Status,Loja,Data'
-      );
+    if (isCustomExport) {
+      const colDefByKey = new Map(EXPORT_COLUMNS.map((c) => [c.key, c]));
+      const headerRow = chosenColumns
+        .map((key) => escapeCsvCell(colDefByKey.get(key)?.header || key, delimiter))
+        .join(delimiter);
+      if (includeHeader) {
+        lines.push(headerRow);
+      }
+
+      const breakdownMap = new Map<string, number>();
+      let dataCount = 0;
+
       for (const r of res.rows) {
         const code = String(r.tracking_code || '').trim();
-        if (!code) continue;
+        if (!code && chosenColumns.includes('trackingCode')) {
+          skippedCount++;
+          continue;
+        }
         const orderLabel = String(
           r.gateway_order_id || r.shopify_order_number || r.shopify_order_id || 'MANUAL'
         );
+        const cpfDigits = String(r.customer_document || '').replace(/\D/g, '');
+        const cityState = [r.city, r.state].filter(Boolean).map(String).join(' - ');
+        const addressFull = [r.address_line1, r.address_line2, r.neighborhood, r.postal_code]
+          .filter(Boolean)
+          .map(String)
+          .join(', ');
+        const storeLabelName = r.shopify_store_label ? String(r.shopify_store_label) : 'Manual';
+
+        const cellByKey: Record<ExportColumnKey, string> = {
+          orderId: orderLabel,
+          gatewayOrderId: String(r.gateway_order_id || ''),
+          shopifyOrderId: String(r.shopify_order_id || ''),
+          customerName: String(r.customer_name || ''),
+          customerEmail: String(r.customer_email || ''),
+          customerPhone: String(r.customer_phone || ''),
+          customerDocument: cpfDigits || String(r.customer_document || ''),
+          trackingCode: code,
+          trackingLink: code ? `${base}/track/${code}` : '',
+          products: String(r.products_summary || ''),
+          currentStatus: String(r.current_status || ''),
+          country: String(r.country_code || ''),
+          cityState,
+          address: addressFull,
+          store: storeLabelName,
+          createdAt: String(r.created_at || '').slice(0, 10)
+        };
+
         lines.push(
-          [
-            escapeCsvCell(orderLabel),
-            escapeCsvCell(String(r.customer_name || '')),
-            escapeCsvCell(String(r.customer_email || '')),
-            escapeCsvCell(String(r.customer_document || '')),
-            escapeCsvCell(String(r.customer_phone || '')),
-            escapeCsvCell(String(r.country_code || '')),
-            escapeCsvCell(String(r.city || '')),
-            escapeCsvCell(code),
-            escapeCsvCell(`${base}/track/${code}`),
-            escapeCsvCell(String(r.current_status || '')),
-            escapeCsvCell(String(r.shopify_store_label || 'Manual')),
-            escapeCsvCell(String(r.created_at || '').slice(0, 10))
-          ].join(',')
+          chosenColumns.map((k) => escapeCsvCell(cellByKey[k] ?? '', delimiter)).join(delimiter)
         );
+        breakdownMap.set(storeLabelName, (breakdownMap.get(storeLabelName) || 0) + 1);
+        dataCount++;
       }
+
+      const storeBreakdown = Array.from(breakdownMap.entries()).map(([label, count]) => ({
+        label,
+        count
+      }));
 
       return NextResponse.json({
         ok: true,
-        totalValid: Math.max(0, lines.length - 1),
-        skippedCount: 0,
+        totalValid: dataCount,
+        skippedCount,
+        storeBreakdown,
         sampleLines: lines.slice(0, 6),
         chunks: [
           {
-            filename: `relatorio-rastreios-${storeSlug}-${dateStamp}.csv`,
-            lineCount: Math.max(0, lines.length - 1),
+            filename: `rastreios-personalizado-${storeSlug}-${dateStamp}.csv`,
+            lineCount: dataCount,
             csvContent: `\uFEFF${lines.join('\r\n')}`
           }
         ]
