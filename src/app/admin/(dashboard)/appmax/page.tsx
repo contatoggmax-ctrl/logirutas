@@ -1,0 +1,625 @@
+'use client';
+
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  Plug,
+  CheckCircle2,
+  Copy,
+  RefreshCw,
+  Trash2,
+  Edit3,
+  DownloadCloud,
+  Mail,
+  Send,
+  ShieldCheck
+} from 'lucide-react';
+import { AppmaxAccount, CountryCode, Product, ShippingModel } from '@/lib/types';
+import { COUNTRY_LIST } from '@/lib/constants/countries';
+import { useToast } from '@/components/ui/ToastProvider';
+
+export default function AdminAppmaxPage() {
+  const { toast } = useToast();
+  const [accounts, setAccounts] = useState<AppmaxAccount[]>([]);
+  const [shippingModels, setShippingModels] = useState<ShippingModel[]>([]);
+  const [products, setProducts] = useState<Product[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [originUrl, setOriginUrl] = useState('https://logirutas.vercel.app');
+
+  // Form state
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [accountLabel, setAccountLabel] = useState('Appmax Principal');
+  const [clientId, setClientId] = useState('');
+  const [clientSecret, setClientSecret] = useState('');
+  const [externalId, setExternalId] = useState('');
+  const [webhookSecret, setWebhookSecret] = useState('');
+  const [environment, setEnvironment] = useState<'production' | 'sandbox'>('production');
+  const [defaultCountry, setDefaultCountry] = useState<CountryCode>('AR');
+  const [defaultShippingModelId, setDefaultShippingModelId] = useState('sla-express-24-48');
+  const [defaultProductId, setDefaultProductId] = useState('');
+  const [defaultVariantLabel, setDefaultVariantLabel] = useState('');
+  const [defaultPartnerHandoff, setDefaultPartnerHandoff] = useState(false);
+  const [defaultAbsentRetry, setDefaultAbsentRetry] = useState(false);
+  const [autoSendEmail, setAutoSendEmail] = useState(true);
+  const [autoPushTracking, setAutoPushTracking] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  // Per-account action states
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [orderIdsByAccount, setOrderIdsByAccount] = useState<Record<string, string>>({});
+  const [importResults, setImportResults] = useState<
+    Record<
+      string,
+      Array<{
+        orderId: string;
+        ok: boolean;
+        created?: boolean;
+        trackingCode?: string;
+        emailSent?: boolean;
+        appmaxSynced?: boolean;
+        error?: string;
+      }>
+    >
+  >({});
+
+  useEffect(() => {
+    if (typeof window !== 'undefined') {
+      setOriginUrl(window.location.origin);
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await fetch('/api/admin/appmax/accounts');
+      const data = await res.json();
+      if (res.ok) {
+        setAccounts(data.accounts || []);
+        setShippingModels(data.shippingModels || []);
+        setProducts(data.products || []);
+      }
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadData();
+  }, [loadData]);
+
+  const resetForm = () => {
+    setEditingId(null);
+    setAccountLabel('Appmax Principal');
+    setClientId('');
+    setClientSecret('');
+    setExternalId('');
+    setWebhookSecret('');
+    setEnvironment('production');
+    setDefaultCountry('AR');
+    setDefaultShippingModelId(shippingModels[0]?.id || 'sla-express-24-48');
+    setDefaultProductId('');
+    setDefaultVariantLabel('');
+    setDefaultPartnerHandoff(false);
+    setDefaultAbsentRetry(false);
+    setAutoSendEmail(true);
+    setAutoPushTracking(true);
+  };
+
+  const handleEdit = (acc: AppmaxAccount) => {
+    setEditingId(acc.id);
+    setAccountLabel(acc.accountLabel);
+    setClientId(acc.clientId);
+    setClientSecret('');
+    setExternalId(acc.externalId || '');
+    setWebhookSecret(acc.webhookSecret || '');
+    setEnvironment(acc.environment);
+    setDefaultCountry(acc.defaultCountry);
+    setDefaultShippingModelId(acc.defaultShippingModelId || 'sla-express-24-48');
+    setDefaultProductId(acc.defaultProductId || '');
+    setDefaultVariantLabel(acc.defaultVariantLabel || '');
+    setDefaultPartnerHandoff(acc.defaultPartnerHandoff);
+    setDefaultAbsentRetry(acc.defaultAbsentRetry);
+    setAutoSendEmail(acc.autoSendEmail);
+    setAutoPushTracking(acc.autoPushTracking);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!clientId.trim() || (!editingId && !clientSecret.trim())) {
+      toast('Preencha o Client ID e o Secret da Appmax.', 'error');
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const url = editingId
+        ? `/api/admin/appmax/accounts/${editingId}`
+        : '/api/admin/appmax/accounts';
+      const method = editingId ? 'PATCH' : 'POST';
+
+      const res = await fetch(url, {
+        method,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          accountLabel,
+          clientId,
+          clientSecret: clientSecret || undefined,
+          externalId,
+          webhookSecret,
+          environment,
+          defaultCountry,
+          defaultShippingModelId,
+          defaultProductId: defaultProductId || null,
+          defaultVariantLabel: defaultVariantLabel || null,
+          defaultPartnerHandoff,
+          defaultAbsentRetry,
+          autoSendEmail,
+          autoPushTracking
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.error || 'Erro ao salvar conta Appmax.', 'error');
+        return;
+      }
+
+      toast(
+        editingId ? 'Configuração Appmax atualizada!' : 'Conta Appmax salva com sucesso!',
+        'success'
+      );
+      resetForm();
+      await loadData();
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTest = async (acc: AppmaxAccount) => {
+    setBusyId(acc.id);
+    try {
+      const res = await fetch(`/api/admin/appmax/accounts/${acc.id}/test`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        toast(data.apiMessage || 'Conexão OAuth2 validada com a Appmax!', 'success');
+      } else {
+        toast(data.error || data.apiMessage || 'Falha na autenticação Appmax.', 'error');
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleImportByIds = async (acc: AppmaxAccount) => {
+    const raw = (orderIdsByAccount[acc.id] || '').trim();
+    if (!raw) {
+      toast('Digite um ou mais IDs de pedidos Appmax (ex: 137514411).', 'error');
+      return;
+    }
+
+    setBusyId(acc.id);
+    try {
+      const res = await fetch(`/api/admin/appmax/accounts/${acc.id}/import-orders`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderIds: raw,
+          sendEmail: acc.autoSendEmail,
+          pushTracking: acc.autoPushTracking
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.error || 'Erro ao consultar pedidos na Appmax.', 'error');
+        return;
+      }
+      setImportResults((prev) => ({ ...prev, [acc.id]: data.results || [] }));
+      toast(
+        `${data.imported || 0} novo(s) pedido(s) importado(s) direto da Appmax (${data.total} consultado(s))!`,
+        'success'
+      );
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleDelete = async (acc: AppmaxAccount) => {
+    if (!confirm(`Remover a integração Appmax "${acc.accountLabel}"?`)) return;
+    await fetch(`/api/admin/appmax/accounts/${acc.id}`, { method: 'DELETE' });
+    toast('Integração Appmax removida.', 'info');
+    loadData();
+  };
+
+  const copyText = (val: string, label: string) => {
+    navigator.clipboard.writeText(val);
+    toast(`${label} copiado!`, 'success');
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
+          Integrações Appmax (API + Webhook Direto)
+        </h1>
+        <p className="text-sm text-slate-600 mt-1">
+          Receba pedidos pagos direto da Appmax em tempo real, envie o e-mail automático com código e link de rastreio para o cliente e devolva o código de rastreio direto para a Appmax sem precisar subir CSV.
+        </p>
+      </div>
+
+      {/* Add / Edit Appmax Account Form */}
+      <form
+        onSubmit={handleSave}
+        className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs space-y-4"
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Plug className="w-4 h-4 text-slate-900" />
+            <h2 className="font-bold text-base text-slate-900">
+              {editingId ? 'Editar Conta Appmax' : 'Conectar Conta Appmax'}
+            </h2>
+          </div>
+          {editingId && (
+            <button
+              type="button"
+              onClick={resetForm}
+              className="text-xs font-semibold text-slate-500 hover:text-slate-900 cursor-pointer"
+            >
+              Cancelar edição
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Nome Identificador
+            </label>
+            <input
+              value={accountLabel}
+              onChange={(e) => setAccountLabel(e.target.value)}
+              placeholder="Ex: Appmax Principal"
+              className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Client ID *
+            </label>
+            <input
+              value={clientId}
+              onChange={(e) => setClientId(e.target.value)}
+              placeholder="c65dcb177ec24bfa..."
+              required
+              className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Client Secret {editingId ? '(deixe em branco p/ manter)' : '*'}
+            </label>
+            <input
+              type="password"
+              value={clientSecret}
+              onChange={(e) => setClientSecret(e.target.value)}
+              placeholder={editingId ? '••••••••' : 'Cni86iP0pjUGxxX7...'}
+              required={!editingId}
+              className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              External ID (Appmax)
+            </label>
+            <input
+              value={externalId}
+              onChange={(e) => setExternalId(e.target.value)}
+              placeholder="747d3bf6-0fce-4ff9-..."
+              className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Webhook Secret (HMAC-SHA256 — Opcional)
+            </label>
+            <input
+              value={webhookSecret}
+              onChange={(e) => setWebhookSecret(e.target.value)}
+              placeholder="Secret criado no Webhook da Appmax"
+              className="w-full h-9 rounded-xl border border-slate-200 px-3 text-xs font-mono"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              País Padrão (fallback)
+            </label>
+            <select
+              value={defaultCountry}
+              onChange={(e) => setDefaultCountry(e.target.value as CountryCode)}
+              className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs"
+            >
+              {COUNTRY_LIST.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.flag} {c.namePt} ({c.code})
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Modelo de Frete Padrão
+            </label>
+            <select
+              value={defaultShippingModelId}
+              onChange={(e) => setDefaultShippingModelId(e.target.value)}
+              className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs"
+            >
+              {shippingModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.namePt}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">
+              Produto Padrão no Rastreio
+            </label>
+            <select
+              value={defaultProductId}
+              onChange={(e) => {
+                setDefaultProductId(e.target.value);
+                const p = products.find((x) => x.id === e.target.value);
+                if (p) setDefaultVariantLabel(p.variants[0] || '');
+              }}
+              className="w-full h-9 rounded-xl border border-slate-200 bg-white px-3 text-xs"
+            >
+              <option value="">Usar produto do pedido da Appmax</option>
+              {products.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.nameEs}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-5 pt-1 text-xs text-slate-700">
+          <label className="inline-flex items-center gap-2 font-semibold text-blue-900 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoSendEmail}
+              onChange={(e) => setAutoSendEmail(e.target.checked)}
+              className="rounded border-blue-400"
+            />
+            <Mail className="w-3.5 h-3.5 text-blue-700" />
+            <span>Enviar e-mail com código + link de rastreio direto ao cliente</span>
+          </label>
+
+          <label className="inline-flex items-center gap-2 font-semibold text-emerald-900 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={autoPushTracking}
+              onChange={(e) => setAutoPushTracking(e.target.checked)}
+              className="rounded border-emerald-500"
+            />
+            <Send className="w-3.5 h-3.5 text-emerald-700" />
+            <span>Enviar código de rastreio direto para a Appmax API</span>
+          </label>
+
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={defaultPartnerHandoff}
+              onChange={(e) => setDefaultPartnerHandoff(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            <span>Parceira +24h</span>
+          </label>
+
+          <label className="inline-flex items-center gap-2 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={defaultAbsentRetry}
+              onChange={(e) => setDefaultAbsentRetry(e.target.checked)}
+              className="rounded border-slate-300"
+            />
+            <span>3 Tentativas +5d</span>
+          </label>
+
+          <select
+            value={environment}
+            onChange={(e) =>
+              setEnvironment(e.target.value === 'sandbox' ? 'sandbox' : 'production')
+            }
+            className="h-7 rounded-lg border border-slate-200 bg-slate-50 px-2 text-xs"
+          >
+            <option value="production">Ambiente: Produção</option>
+            <option value="sandbox">Ambiente: Sandbox</option>
+          </select>
+        </div>
+
+        <div className="flex justify-end pt-2">
+          <button
+            type="submit"
+            disabled={saving}
+            className="h-10 inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold px-5 cursor-pointer disabled:opacity-50"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {saving
+              ? 'Salvando...'
+              : editingId
+                ? 'Salvar Alterações Appmax'
+                : 'Salvar Credenciais Appmax'}
+          </button>
+        </div>
+      </form>
+
+      {/* Connected Appmax Accounts */}
+      <div className="space-y-4">
+        {loading ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+            Carregando integrações Appmax...
+          </div>
+        ) : accounts.length === 0 ? (
+          <div className="bg-white rounded-2xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+            Nenhuma conta Appmax conectada ainda. Preencha seu <strong>Client ID</strong>, <strong>Secret</strong> e <strong>External ID</strong> acima para começar.
+          </div>
+        ) : (
+          accounts.map((acc) => {
+            const webhookUrl = `${originUrl}/api/webhooks/appmax/${acc.id}`;
+            const globalWebhookUrl = `${originUrl}/api/webhooks/appmax`;
+            const results = importResults[acc.id] || [];
+
+            return (
+              <div
+                key={acc.id}
+                className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-2xs space-y-4"
+              >
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="font-bold text-base text-slate-900">{acc.accountLabel}</h3>
+                      <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700">
+                        {acc.environment === 'sandbox' ? 'Sandbox' : 'Produção'}
+                      </span>
+                      {acc.autoSendEmail && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-700">
+                          E-mail Automático ON
+                        </span>
+                      )}
+                      {acc.autoPushTracking && (
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700">
+                          Envia Rastreio p/ Appmax ON
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs font-mono text-slate-500 mt-1">
+                      Client ID: {acc.clientId}
+                      {acc.externalId ? ` • External ID: ${acc.externalId}` : ''}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      disabled={busyId === acc.id}
+                      onClick={() => handleTest(acc)}
+                      className="h-8 inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 px-3 text-xs font-semibold text-slate-800 cursor-pointer disabled:opacity-50"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-700" />
+                      {busyId === acc.id ? 'Testando...' : 'Testar Token OAuth2'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleEdit(acc)}
+                      className="h-8 inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      <Edit3 className="w-3.5 h-3.5" />
+                      Editar
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(acc)}
+                      className="h-8 inline-flex items-center gap-1 rounded-lg border border-rose-200 px-2.5 text-xs font-medium text-rose-600 hover:bg-rose-50 cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* Webhook URL Box */}
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3.5 space-y-2">
+                  <p className="text-xs font-bold text-slate-800">
+                    URL do Webhook para colar na Appmax (evento <code className="font-mono bg-white px-1 rounded">OrderPaid</code> ou <code className="font-mono bg-white px-1 rounded">order_approved</code>):
+                  </p>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      readOnly
+                      value={webhookUrl}
+                      className="flex-1 h-8 rounded-lg border border-slate-200 bg-white px-2.5 text-xs font-mono text-slate-800"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => copyText(webhookUrl, 'Webhook URL')}
+                      className="h-8 inline-flex items-center justify-center gap-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white px-3 text-xs font-semibold cursor-pointer"
+                    >
+                      <Copy className="w-3.5 h-3.5" />
+                      Copiar URL
+                    </button>
+                  </div>
+                  <p className="text-[11px] text-slate-500">
+                    Alternativa para App Store (usa <code className="font-mono">external_id</code> automaticamente):{' '}
+                    <code className="font-mono text-slate-700">{globalWebhookUrl}</code>
+                  </p>
+                </div>
+
+                {/* Pull Order(s) Directly by Appmax ID */}
+                <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 space-y-2.5">
+                  <div className="flex items-center gap-1.5">
+                    <DownloadCloud className="w-4 h-4 text-blue-700" />
+                    <span className="text-xs font-bold text-slate-900">
+                      Puxar Pedido(s) Direto da API Appmax por ID (<code className="font-mono">GET /v1/orders/&#123;id&#125;</code>)
+                    </span>
+                  </div>
+                  <div className="flex flex-col sm:flex-row gap-2">
+                    <input
+                      value={orderIdsByAccount[acc.id] || ''}
+                      onChange={(e) =>
+                        setOrderIdsByAccount((prev) => ({ ...prev, [acc.id]: e.target.value }))
+                      }
+                      placeholder="Cole 1 ou vários IDs separados por vírgula ou espaço (ex: 137514411, 137511844)"
+                      className="flex-1 h-9 rounded-lg border border-blue-200 bg-white px-3 text-xs font-mono"
+                    />
+                    <button
+                      type="button"
+                      disabled={busyId === acc.id}
+                      onClick={() => handleImportByIds(acc)}
+                      className="h-9 inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${busyId === acc.id ? 'animate-spin' : ''}`} />
+                      Buscar, Gerar & Enviar
+                    </button>
+                  </div>
+
+                  {results.length > 0 && (
+                    <div className="bg-white rounded-lg border border-blue-100 divide-y divide-slate-100 text-xs">
+                      {results.map((r) => (
+                        <div
+                          key={r.orderId}
+                          className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
+                        >
+                          <span className="font-mono font-bold text-slate-900">#{r.orderId}</span>
+                          {r.ok ? (
+                            <span className="text-emerald-700 font-medium">
+                              {r.trackingCode} • {r.created ? 'Criado' : 'Já existia'} •{' '}
+                              {r.emailSent ? 'E-mail enviado' : 'Sem e-mail'} •{' '}
+                              {r.appmaxSynced
+                                ? 'Appmax atualizada'
+                                : r.error
+                                  ? `Aviso Appmax: ${r.error}`
+                                  : 'Pendente Appmax'}
+                            </span>
+                          ) : (
+                            <span className="text-rose-600">{r.error}</span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}

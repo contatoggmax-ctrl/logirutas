@@ -104,6 +104,31 @@ export interface ShopifyStore {
   createdAt: string;
 }
 
+export type AppmaxSyncStatus = 'PENDING' | 'SYNCED' | 'ERROR';
+
+export interface AppmaxAccount {
+  id: string;
+  accountLabel: string;
+  clientId: string;
+  clientSecret: string;
+  externalId: string | null;
+  webhookSecret: string;
+  environment: 'production' | 'sandbox';
+  accessToken: string | null;
+  tokenExpiresAt: string | null;
+  defaultCountry: CountryCode;
+  defaultShippingModelId: string | null;
+  defaultProductId: string | null;
+  defaultVariantLabel: string | null;
+  defaultPartnerHandoff: boolean;
+  defaultAbsentRetry: boolean;
+  autoSendEmail: boolean;
+  autoPushTracking: boolean;
+  isActive: boolean;
+  lastSyncAt: string | null;
+  createdAt: string;
+}
+
 export interface Product {
   id: string;
   shopifyStoreId: string | null;
@@ -179,6 +204,11 @@ export interface Shipment {
   shopifySyncStatus: ShopifySyncStatus;
   shopifySyncError: string | null;
   shopifyFulfillmentId: string | null;
+  appmaxAccountId?: string | null;
+  appmaxSyncStatus?: AppmaxSyncStatus | null;
+  appmaxSyncError?: string | null;
+  gatewayOrderId?: string | null;
+  customerDocument?: string | null;
   customerName: string;
   customerEmail: string;
   customerPhone: string | null;

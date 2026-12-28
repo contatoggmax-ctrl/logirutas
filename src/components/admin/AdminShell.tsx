@@ -29,6 +29,7 @@ const NAV_ITEMS = [
   { href: '/admin/rastreios/novo', label: 'Emitir Guia Manual', icon: Plus },
   { href: '/admin/produtos', label: 'Catálogo de Produtos', icon: Package },
   { href: '/admin/shopify', label: 'Integrações Shopify', icon: Store },
+  { href: '/admin/appmax', label: 'Integrações Appmax', icon: Layers },
   { href: '/admin/fretes', label: 'Tabelas de Prazo (SLA)', icon: Clock },
   { href: '/admin/configuracoes', label: 'Configurações', icon: Settings }
 ];
@@ -48,8 +49,12 @@ function StoreWorkspaceBar() {
   } = useAdminStore();
   const [syncing, setSyncing] = useState(false);
 
-  // Hide switcher on global settings/SLA pages where rules are shared across all stores
-  if (pathname.startsWith('/admin/configuracoes') || pathname.startsWith('/admin/fretes')) {
+  // Hide switcher on global settings/SLA/Appmax pages where rules are shared across all stores
+  if (
+    pathname.startsWith('/admin/configuracoes') ||
+    pathname.startsWith('/admin/fretes') ||
+    pathname.startsWith('/admin/appmax')
+  ) {
     return null;
   }
 

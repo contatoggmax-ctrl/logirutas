@@ -196,7 +196,29 @@ const SCHEMA_STATEMENTS = [
     state TEXT NOT NULL DEFAULT 'PENDING',
     FOREIGN KEY (shipment_id) REFERENCES shipments(id) ON DELETE CASCADE
   )`,
-  `CREATE INDEX IF NOT EXISTS idx_scheduled_events_pending ON scheduled_events(state, scheduled_for)`
+  `CREATE INDEX IF NOT EXISTS idx_scheduled_events_pending ON scheduled_events(state, scheduled_for)`,
+  `CREATE TABLE IF NOT EXISTS appmax_accounts (
+    id TEXT PRIMARY KEY,
+    account_label TEXT NOT NULL,
+    client_id TEXT NOT NULL,
+    client_secret TEXT NOT NULL,
+    external_id TEXT,
+    webhook_secret TEXT NOT NULL,
+    environment TEXT NOT NULL DEFAULT 'production',
+    access_token TEXT,
+    token_expires_at TEXT,
+    default_country TEXT NOT NULL DEFAULT 'AR',
+    default_shipping_model_id TEXT,
+    default_product_id TEXT,
+    default_variant_label TEXT,
+    default_partner_handoff INTEGER NOT NULL DEFAULT 0,
+    default_absent_retry INTEGER NOT NULL DEFAULT 0,
+    auto_send_email INTEGER NOT NULL DEFAULT 1,
+    auto_push_tracking INTEGER NOT NULL DEFAULT 1,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    last_sync_at TEXT,
+    created_at TEXT NOT NULL
+  )`
 ];
 
 export async function getDb(): Promise<Client> {
@@ -227,7 +249,10 @@ export async function getDb(): Promise<Client> {
         'ALTER TABLE shopify_stores ADD COLUMN refresh_token TEXT',
         'ALTER TABLE shopify_stores ADD COLUMN token_expires_at TEXT',
         'ALTER TABLE shipments ADD COLUMN customer_document TEXT',
-        'ALTER TABLE shipments ADD COLUMN gateway_order_id TEXT'
+        'ALTER TABLE shipments ADD COLUMN gateway_order_id TEXT',
+        'ALTER TABLE shipments ADD COLUMN appmax_account_id TEXT',
+        'ALTER TABLE shipments ADD COLUMN appmax_sync_status TEXT',
+        'ALTER TABLE shipments ADD COLUMN appmax_sync_error TEXT'
       ];
       for (const alt of alterStatements) {
         try {

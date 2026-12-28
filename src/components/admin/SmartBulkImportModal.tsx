@@ -51,7 +51,8 @@ export function SmartBulkImportModal({
   const [shippingModelId, setShippingModelId] = useState<string>('');
   const [partnerHandoff, setPartnerHandoff] = useState(false);
   const [absentRetry, setAbsentRetry] = useState(false);
-  const [sendEmails, setSendEmails] = useState(false);
+  const [sendEmails, setSendEmails] = useState(true);
+  const [pushToAppmax, setPushToAppmax] = useState(false);
 
   const [importing, setImporting] = useState(false);
   const [resultRows, setResultRows] = useState<
@@ -160,7 +161,8 @@ export function SmartBulkImportModal({
           partnerHandoffEnabled: partnerHandoff,
           absentRetryEnabled: absentRetry,
           autoProgression: true,
-          sendEmails
+          sendEmails,
+          pushToAppmax
         })
       });
       const data = await res.json();
@@ -489,7 +491,16 @@ export function SmartBulkImportModal({
                       className="rounded border-blue-400"
                     />
                     <Mail className="w-3.5 h-3.5 text-blue-700" />
-                    <span>Enviar e-mail automático com o código de rastreio agora</span>
+                    <span>Enviar e-mail automático com o código + link agora</span>
+                  </label>
+                  <label className="inline-flex items-center gap-1.5 font-semibold text-emerald-900 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pushToAppmax}
+                      onChange={(e) => setPushToAppmax(e.target.checked)}
+                      className="rounded border-emerald-500"
+                    />
+                    <span>Enviar rastreios direto p/ API Appmax (se conectada)</span>
                   </label>
                 </div>
               </div>

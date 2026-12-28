@@ -216,6 +216,25 @@ export default function AdminDashboardPage() {
     }
   };
 
+  const handlePushAppmax = async (s: Shipment) => {
+    setBusyId(s.id);
+    try {
+      const res = await fetch(`/api/admin/shipments/${s.id}/push-appmax`, {
+        method: 'POST'
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.error || 'Falha ao enviar rastreio para a Appmax.', 'error');
+        fetchDashboard();
+      } else {
+        toast(`Código ${s.trackingCode} enviado para o pedido #${data.orderId} na Appmax!`, 'success');
+        fetchDashboard();
+      }
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleQuickToggleOption = async (
     s: Shipment,
     field: 'partnerHandoffEnabled' | 'absentRetryEnabled'
@@ -645,6 +664,20 @@ export default function AdminDashboardPage() {
                             Erro Sync
                           </span>
                         )}
+                        {s.gatewayOrderId && s.appmaxSyncStatus === 'SYNCED' && (
+                          <span className="text-[10px] font-medium text-blue-800 bg-blue-50 border border-blue-200 px-1.5 rounded">
+                            ✓ Appmax #{s.gatewayOrderId}
+                          </span>
+                        )}
+                        {s.gatewayOrderId && s.appmaxSyncStatus === 'ERROR' && (
+                          <span
+                            title={s.appmaxSyncError || 'Erro ao enviar código para Appmax'}
+                            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-1.5 rounded cursor-help"
+                          >
+                            <AlertCircle className="w-2.5 h-2.5" />
+                            Erro Appmax
+                          </span>
+                        )}
                         {s.refundData && (
                           <Link
                             href="/admin/reembolsos"
@@ -786,6 +819,18 @@ export default function AdminDashboardPage() {
                             <Send className="w-3.5 h-3.5" />
                           </button>
                         ) : null}
+
+                        {s.gatewayOrderId && s.appmaxSyncStatus !== 'SYNCED' && (
+                          <button
+                            onClick={() => handlePushAppmax(s)}
+                            disabled={busyId === s.id}
+                            title={`Enviar código ${s.trackingCode} direto para a Appmax (Pedido #${s.gatewayOrderId})`}
+                            className="h-7 inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-[11px] font-semibold px-2 cursor-pointer disabled:opacity-50"
+                          >
+                            <Send className="w-3 h-3 text-blue-700" />
+                            Appmax
+                          </button>
+                        )}
 
                         {nextSt && (
                           <button

@@ -3,6 +3,8 @@ import { Row } from '@libsql/client';
 import { getDb } from './index';
 import { COUNTRIES } from '@/lib/constants/countries';
 import {
+  AppmaxAccount,
+  AppmaxSyncStatus,
   AutoStepRule,
   CountryCode,
   EmailWorkspaceConfig,
@@ -133,6 +135,33 @@ export function mapShopifyStore(row: Row): ShopifyStore {
   };
 }
 
+export function mapAppmaxAccount(row: Row): AppmaxAccount {
+  return {
+    id: String(row.id),
+    accountLabel: String(row.account_label),
+    clientId: String(row.client_id),
+    clientSecret: String(row.client_secret),
+    externalId: row.external_id ? String(row.external_id) : null,
+    webhookSecret: String(row.webhook_secret || ''),
+    environment: row.environment === 'sandbox' ? 'sandbox' : 'production',
+    accessToken: row.access_token ? String(row.access_token) : null,
+    tokenExpiresAt: row.token_expires_at ? String(row.token_expires_at) : null,
+    defaultCountry: (String(row.default_country || 'AR') as CountryCode),
+    defaultShippingModelId: row.default_shipping_model_id
+      ? String(row.default_shipping_model_id)
+      : null,
+    defaultProductId: row.default_product_id ? String(row.default_product_id) : null,
+    defaultVariantLabel: row.default_variant_label ? String(row.default_variant_label) : null,
+    defaultPartnerHandoff: Number(row.default_partner_handoff || 0) === 1,
+    defaultAbsentRetry: Number(row.default_absent_retry || 0) === 1,
+    autoSendEmail: Number(row.auto_send_email ?? 1) === 1,
+    autoPushTracking: Number(row.auto_push_tracking ?? 1) === 1,
+    isActive: Number(row.is_active ?? 1) === 1,
+    lastSyncAt: row.last_sync_at ? String(row.last_sync_at) : null,
+    createdAt: String(row.created_at)
+  };
+}
+
 export function mapShipmentRow(row: Row): Shipment {
   return {
     id: String(row.id),
@@ -145,6 +174,11 @@ export function mapShipmentRow(row: Row): Shipment {
     shopifySyncStatus: String(row.shopify_sync_status || 'MANUAL') as ShopifySyncStatus,
     shopifySyncError: row.shopify_sync_error ? String(row.shopify_sync_error) : null,
     shopifyFulfillmentId: row.shopify_fulfillment_id ? String(row.shopify_fulfillment_id) : null,
+    appmaxAccountId: row.appmax_account_id ? String(row.appmax_account_id) : null,
+    appmaxSyncStatus: row.appmax_sync_status ? (String(row.appmax_sync_status) as AppmaxSyncStatus) : null,
+    appmaxSyncError: row.appmax_sync_error ? String(row.appmax_sync_error) : null,
+    gatewayOrderId: row.gateway_order_id ? String(row.gateway_order_id) : null,
+    customerDocument: row.customer_document ? String(row.customer_document) : null,
     customerName: String(row.customer_name),
     customerEmail: String(row.customer_email),
     customerPhone: row.customer_phone ? String(row.customer_phone) : null,
@@ -305,6 +339,31 @@ export async function getShopifyStoreByDomain(shopDomain: string): Promise<Shopi
   });
   if (res.rows.length === 0) return null;
   return mapShopifyStore(res.rows[0]);
+}
+
+export async function listAppmaxAccounts(): Promise<AppmaxAccount[]> {
+  const db = await getDb();
+  const res = await db.execute('SELECT * FROM appmax_accounts ORDER BY created_at DESC');
+  return res.rows.map(mapAppmaxAccount);
+}
+
+export async function getAppmaxAccountById(id: string): Promise<AppmaxAccount | null> {
+  const db = await getDb();
+  const res = await db.execute({ sql: 'SELECT * FROM appmax_accounts WHERE id = ?', args: [id] });
+  if (res.rows.length === 0) return null;
+  return mapAppmaxAccount(res.rows[0]);
+}
+
+export async function getAppmaxAccountByExternalId(
+  externalId: string
+): Promise<AppmaxAccount | null> {
+  const db = await getDb();
+  const res = await db.execute({
+    sql: 'SELECT * FROM appmax_accounts WHERE LOWER(external_id) = ? LIMIT 1',
+    args: [externalId.trim().toLowerCase()]
+  });
+  if (res.rows.length === 0) return null;
+  return mapAppmaxAccount(res.rows[0]);
 }
 
 export async function generateUniqueTrackingCode(countryCode: CountryCode): Promise<string> {

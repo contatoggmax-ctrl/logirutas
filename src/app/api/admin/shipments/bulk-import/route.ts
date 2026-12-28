@@ -12,6 +12,7 @@ import { buildStatusTemplateEs } from '@/lib/constants/statuses';
 import { calculateEstimatedDelivery } from '@/lib/utils/dates';
 import { scheduleHybridAutoEvents } from '@/lib/automation/engine';
 import { sendShipmentUpdateEmail } from '@/lib/email/mailer';
+import { pushExistingShipmentTrackingToAppmax } from '@/lib/appmax/sync';
 
 interface BulkOrderInput {
   orderNumber?: string;
@@ -100,6 +101,7 @@ export async function POST(req: NextRequest) {
 
     const autoProgression = body.autoProgression !== false;
     const sendEmailsNow = body.sendEmails === true;
+    const pushToAppmaxNow = body.pushToAppmax === true;
     const origin = new URL(req.url).origin;
 
     const createdResults: Array<{
@@ -246,6 +248,10 @@ export async function POST(req: NextRequest) {
           fallbackOrigin: origin
         }).catch(() => ({ sent: false }));
         emailSent = Boolean(mailRes?.sent);
+      }
+
+      if (pushToAppmaxNow && gwId) {
+        await pushExistingShipmentTrackingToAppmax(shipmentId).catch(() => null);
       }
 
       createdResults.push({
