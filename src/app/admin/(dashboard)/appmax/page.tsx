@@ -11,7 +11,8 @@ import {
   DownloadCloud,
   Mail,
   Send,
-  ShieldCheck
+  ShieldCheck,
+  Upload
 } from 'lucide-react';
 import { AppmaxAccount, CountryCode, Product, ShippingModel } from '@/lib/types';
 import { COUNTRY_LIST } from '@/lib/constants/countries';
@@ -561,28 +562,66 @@ export default function AdminAppmaxPage() {
                   </p>
                 </div>
 
-                {/* Pull Order(s) Directly by Appmax ID */}
+                {/* Pull Order(s) Directly by Appmax ID or CSV */}
                 <div className="rounded-xl border border-blue-200 bg-blue-50/40 p-3.5 space-y-2.5">
-                  <div className="flex items-center gap-1.5">
-                    <DownloadCloud className="w-4 h-4 text-blue-700" />
-                    <span className="text-xs font-bold text-slate-900">
-                      Puxar Pedido(s) Direto da API Appmax por ID (<code className="font-mono">GET /v1/orders/&#123;id&#125;</code>)
-                    </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5">
+                      <DownloadCloud className="w-4 h-4 text-blue-700" />
+                      <span className="text-xs font-bold text-slate-900">
+                        Puxar Pedido(s) Direto da API Appmax por ID ou CSV (<code className="font-mono">GET /v1/orders/&#123;id&#125;</code>)
+                      </span>
+                    </div>
+                    <label className="inline-flex items-center gap-1.5 rounded-lg border border-blue-200 bg-white hover:bg-blue-50 px-2.5 py-1 text-[11px] font-semibold text-blue-800 cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      Carregar CSV da Appmax
+                      <input
+                        type="file"
+                        accept=".csv,.txt,text/csv,text/plain"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (!file) return;
+                          const text = await file.text();
+                          const ids = Array.from(
+                            new Set(
+                              text
+                                .split(/[\s,;|\n"']+/)
+                                .map((x) => x.trim().replace(/^#/, ''))
+                                .filter((x) => /^\d{5,15}$/.test(x))
+                            )
+                          );
+                          if (ids.length === 0) {
+                            toast('Nenhum ID de pedido encontrado neste arquivo.', 'error');
+                          } else {
+                            setOrderIdsByAccount((prev) => ({
+                              ...prev,
+                              [acc.id]: ids.join(', ')
+                            }));
+                            toast(
+                              `${ids.length} ID(s) carregado(s) do CSV! Clique em "Buscar, Gerar & Enviar".`,
+                              'success'
+                            );
+                          }
+                          e.target.value = '';
+                        }}
+                        className="hidden"
+                      />
+                    </label>
                   </div>
                   <div className="flex flex-col sm:flex-row gap-2">
-                    <input
+                    <textarea
+                      rows={2}
                       value={orderIdsByAccount[acc.id] || ''}
                       onChange={(e) =>
                         setOrderIdsByAccount((prev) => ({ ...prev, [acc.id]: e.target.value }))
                       }
-                      placeholder="Cole 1 ou vários IDs separados por vírgula ou espaço (ex: 137514411, 137511844)"
-                      className="flex-1 h-9 rounded-lg border border-blue-200 bg-white px-3 text-xs font-mono"
+                      placeholder='Cole IDs ou o conteúdo do CSV da Appmax (ex: "ID do Pedido","Código de Rastreamento" 137604157 137599313...)'
+                      className="flex-1 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-mono"
                     />
                     <button
                       type="button"
                       disabled={busyId === acc.id}
                       onClick={() => handleImportByIds(acc)}
-                      className="h-9 inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
+                      className="h-9 sm:h-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
                     >
                       <RefreshCw className={`w-3.5 h-3.5 ${busyId === acc.id ? 'animate-spin' : ''}`} />
                       Buscar, Gerar & Enviar

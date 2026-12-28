@@ -16,14 +16,18 @@ export async function POST(
 
     const body = await req.json();
     const rawIds: string = String(body.orderIds || '');
-    const parsedIds = rawIds
-      .split(/[\s,;|\n]+/)
-      .map((s) => s.trim().replace(/^#/, ''))
-      .filter((s) => /^[0-9A-Za-z-]+$/.test(s));
+    const parsedIds = Array.from(
+      new Set(
+        rawIds
+          .split(/[\s,;|\n"']+/)
+          .map((s) => s.trim().replace(/^#/, ''))
+          .filter((s) => /^\d{5,15}$/.test(s))
+      )
+    );
 
     if (parsedIds.length === 0) {
       return NextResponse.json(
-        { error: 'Informe ao menos 1 ID de pedido da Appmax (ex: 137514411).' },
+        { error: 'Informe ao menos 1 ID numérico de pedido da Appmax (ex: 137604157).' },
         { status: 400 }
       );
     }
