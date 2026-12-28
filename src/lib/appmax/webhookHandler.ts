@@ -12,8 +12,10 @@ function isPaidAppmaxEvent(eventRaw: string, dataObj: Record<string, unknown>): 
   const ev = eventRaw.trim().toLowerCase().replace(/[^a-z0-9]/g, '');
   if (
     ev === 'orderpaid' ||
+    ev === 'orderpaidbypix' ||
     ev === 'orderpaidwithdelay' ||
     ev === 'orderapproved' ||
+    ev === 'orderupsold' ||
     ev === 'orderintegrated' ||
     ev === 'orderauthorized'
   ) {
