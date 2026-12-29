@@ -280,6 +280,41 @@ export function resolvePublicTrackingLink(
   return `${base.replace(/\/$/, '')}/track/${encodeURIComponent(trackingCode)}`;
 }
 
+async function resolveOrGenerateTrackingCodeForOrder(
+  orderId: string,
+  countryCode: CountryCode
+): Promise<string> {
+  const db = await getDb();
+  const cleanId = String(orderId || '').trim().replace(/^#/, '');
+  if (cleanId) {
+    const cached = await db.execute({
+      sql: 'SELECT tracking_code FROM appmax_csv_codes WHERE order_id = ? LIMIT 1',
+      args: [cleanId]
+    });
+    if (cached.rows.length > 0 && cached.rows[0].tracking_code) {
+      const candidate = String(cached.rows[0].tracking_code).trim();
+      const collision = await db.execute({
+        sql: 'SELECT id FROM shipments WHERE tracking_code = ? LIMIT 1',
+        args: [candidate]
+      });
+      if (collision.rows.length === 0) {
+        return candidate;
+      }
+    }
+  }
+
+  let freshCode = await generateUniqueTrackingCode(countryCode);
+  for (let attempt = 0; attempt < 10; attempt++) {
+    const clash = await db.execute({
+      sql: 'SELECT order_id FROM appmax_csv_codes WHERE tracking_code = ? LIMIT 1',
+      args: [freshCode]
+    });
+    if (clash.rows.length === 0) break;
+    freshCode = await generateUniqueTrackingCode(countryCode);
+  }
+  return freshCode;
+}
+
 export async function importAppmaxOrderPayload(
   account: AppmaxAccount,
   rawData: Record<string, unknown>,
@@ -635,7 +670,7 @@ export async function importAppmaxOrderPayload(
       customerPhone || '',
       account.defaultCountry
     );
-  const trackingCode = await generateUniqueTrackingCode(countryCode);
+  const trackingCode = await resolveOrGenerateTrackingCodeForOrder(orderId, countryCode);
   const addressLine1 = street
     ? num
       ? `${street}, ${num}`
@@ -884,7 +919,7 @@ export async function ensureOfflineShipmentForAppmaxId(
 
   const countryCode: CountryCode =
     presetOverrides?.countryCode || fallbackAccount?.defaultCountry || 'AR';
-  const trackingCode = await generateUniqueTrackingCode(countryCode);
+  const trackingCode = await resolveOrGenerateTrackingCodeForOrder(orderId, countryCode);
   const shippingModelId =
     presetOverrides?.shippingModelId ||
     fallbackAccount?.defaultShippingModelId ||

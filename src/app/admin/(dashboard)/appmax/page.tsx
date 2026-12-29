@@ -69,15 +69,19 @@ interface BatchOrderRow {
   };
 }
 
-function parseOrderIdsFromText(raw: string): string[] {
-  return Array.from(
-    new Set(
-      raw
-        .split(/[\s,;|\n"']+/)
-        .map((s) => s.trim().replace(/^#/, ''))
-        .filter((s) => /^\d{5,15}$/.test(s))
-    )
-  );
+function parseOrderLinesPreservingDuplicates(raw: string): string[] {
+  return raw
+    .split(/[\s,;|\n"']+/)
+    .map((s) => s.trim().replace(/^#/, ''))
+    .filter((s) => /^\d{5,15}$/.test(s));
+}
+
+interface ExistingPanelEntry {
+  trackingCode: string;
+  customerName: string;
+  customerEmail: string;
+  customerDocument: string;
+  appmaxSynced: boolean;
 }
 
 export default function AdminAppmaxPage() {
@@ -118,6 +122,9 @@ export default function AdminAppmaxPage() {
 
   // Batch Input & Preview
   const [rawIdsInput, setRawIdsInput] = useState<string>('');
+  const [existingPanelMap, setExistingPanelMap] = useState<Record<string, ExistingPanelEntry>>({});
+  const [checkingDuplicates, setCheckingDuplicates] = useState<boolean>(false);
+  const [csvFastBusy, setCsvFastBusy] = useState<boolean>(false);
   const [batchRows, setBatchRows] = useState<BatchOrderRow[]>([]);
   const [checkedBatchOrderIds, setCheckedBatchOrderIds] = useState<string[]>([]);
   const [batchBusy, setBatchBusy] = useState<boolean>(false);
@@ -225,7 +232,59 @@ export default function AdminAppmaxPage() {
     }
   }, [selectedAccountId, accounts]);
 
-  const parsedInputIds = useMemo(() => parseOrderIdsFromText(rawIdsInput), [rawIdsInput]);
+  // All order lines in exact CSV order (preserving duplicate lines sent by Appmax!)
+  const allInputOrderLines = useMemo(
+    () => parseOrderLinesPreservingDuplicates(rawIdsInput),
+    [rawIdsInput]
+  );
+  // Unique order IDs (each unique order is processed at most once!)
+  const parsedInputIds = useMemo(
+    () => Array.from(new Set(allInputOrderLines)),
+    [allInputOrderLines]
+  );
+  const inFileDuplicateCount = allInputOrderLines.length - parsedInputIds.length;
+
+  useEffect(() => {
+    if (parsedInputIds.length === 0) {
+      setExistingPanelMap({});
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCheckingDuplicates(true);
+      try {
+        const res = await fetch('/api/admin/appmax/csv-fast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'CHECK_DUPLICATES',
+            orderIds: parsedInputIds
+          })
+        });
+        const data = await res.json();
+        if (!cancelled && res.ok && data.ok) {
+          setExistingPanelMap(data.existingInPanel || {});
+        }
+      } catch {
+        // ignore transient network failure
+      } finally {
+        if (!cancelled) setCheckingDuplicates(false);
+      }
+    }, 200);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [parsedInputIds]);
+
+  const alreadyInPanelIds = useMemo(
+    () => parsedInputIds.filter((id) => Boolean(existingPanelMap[id])),
+    [parsedInputIds, existingPanelMap]
+  );
+  const newIdsToProcess = useMemo(
+    () => parsedInputIds.filter((id) => !existingPanelMap[id]),
+    [parsedInputIds, existingPanelMap]
+  );
 
   const accountLabelMap = useMemo(
     () =>
@@ -270,12 +329,153 @@ export default function AdminAppmaxPage() {
     return `${base.replace(/\/$/, '')}/track/${code}`;
   };
 
+  const triggerCsvFileDownload = (
+    items: Array<{
+      idx: number;
+      orderId: string;
+      code: string;
+      email: string;
+      cpf: string;
+      name: string;
+    }>,
+    filenamePrefix: string
+  ) => {
+    const valid = items
+      .filter((x) => Boolean(x.code))
+      .map((x) => ({
+        ...x,
+        link: getPublicLink(x.code)
+      }));
+
+    if (valid.length === 0) {
+      toast('Nenhuma guia gerada para exportar.', 'error');
+      return 0;
+    }
+
+    valid.sort((a, b) => {
+      if (batchSortBy === 'ID_ASC') return Number(a.orderId) - Number(b.orderId);
+      if (batchSortBy === 'ID_DESC') return Number(b.orderId) - Number(a.orderId);
+      if (batchSortBy === 'EMAIL_ASC') {
+        return (a.email || a.orderId).localeCompare(b.email || b.orderId);
+      }
+      if (batchSortBy === 'NAME_ASC') {
+        return (a.name || a.orderId).localeCompare(b.name || b.orderId);
+      }
+      return a.idx - b.idx;
+    });
+
+    const header =
+      batchDeliveryFormat === 'CODE_AND_LINK'
+        ? '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento,Link de Rastreamento'
+        : '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento';
+
+    const lines = [
+      header,
+      ...valid.map((item) => {
+        const col1 =
+          batchCol1 === 'EMAIL'
+            ? item.email || item.orderId
+            : batchCol1 === 'CPF'
+              ? item.cpf || item.orderId
+              : item.orderId;
+        const col2 =
+          batchDeliveryFormat === 'LINK'
+            ? item.link
+            : batchDeliveryFormat === 'CODE_AND_LINK'
+              ? `${item.code},${item.link}`
+              : item.code;
+        return `${col1},${col2}`;
+      })
+    ];
+
+    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${filenamePrefix}_${valid.length}_linhas_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    return valid.length;
+  };
+
+  // Option 1: Instant CSV-Only Download (preserves 100% of original CSV lines, including duplicate lines, without adding shipments to the panel!)
+  const handleDownloadCsvOnlyWithoutPanel = async () => {
+    if (allInputOrderLines.length === 0) {
+      toast('Cole os IDs ou suba o CSV da Appmax primeiro.', 'error');
+      return;
+    }
+
+    setCsvFastBusy(true);
+    try {
+      const res = await fetch('/api/admin/appmax/csv-fast', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'GENERATE_CSV_ONLY',
+          orderIds: parsedInputIds,
+          countryCode: presetCountry
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        toast(data.error || 'Erro ao gerar códigos do CSV.', 'error');
+        return;
+      }
+
+      const codeMap: Record<
+        string,
+        {
+          code: string;
+          customerName: string;
+          customerEmail: string;
+          customerDocument: string;
+        }
+      > = data.codeMap || {};
+
+      // Preserve 100% of original lines from the Appmax CSV (including repeated order IDs!)
+      const items = allInputOrderLines.map((oid, idx) => {
+        const entry = codeMap[oid];
+        return {
+          idx,
+          orderId: oid,
+          code: (entry?.code || '').trim(),
+          email: (entry?.customerEmail || '').trim(),
+          cpf: (entry?.customerDocument || '').trim(),
+          name: (entry?.customerName || '').trim()
+        };
+      });
+
+      const count = triggerCsvFileDownload(items, 'appmax_apenas_csv');
+      if (count > 0) {
+        toast(
+          `CSV baixado com todas as ${count} linha(s) (sem adicionar pedidos ao painel)!`,
+          'success'
+        );
+      }
+    } finally {
+      setCsvFastBusy(false);
+    }
+  };
+
   const runBatchOperation = async (previewOnly: boolean): Promise<BatchOrderRow[]> => {
+    if (parsedInputIds.length === 0) {
+      toast('Cole os IDs dos pedidos ou carregue o CSV da Appmax.', 'error');
+      return [];
+    }
+
+    // Automatically remove in-file duplicates AND already-processed panel orders from processing!
     const targetIds =
-      !previewOnly && checkedBatchOrderIds.length > 0 ? checkedBatchOrderIds : parsedInputIds;
+      !previewOnly && checkedBatchOrderIds.length > 0
+        ? Array.from(new Set(checkedBatchOrderIds)).filter((id) => !existingPanelMap[id])
+        : newIdsToProcess;
 
     if (targetIds.length === 0) {
-      toast('Cole os IDs dos pedidos ou carregue o CSV da Appmax.', 'error');
+      toast(
+        `Todos os ${parsedInputIds.length} pedido(s) únicos deste CSV já foram processados antes (nenhum processado 2x)! Use "Apenas Baixar CSV" para baixar o arquivo completo.`,
+        'info'
+      );
       return [];
     }
 
@@ -289,8 +489,8 @@ export default function AdminAppmaxPage() {
       done: 0,
       total: targetIds.length,
       label: previewOnly
-        ? 'Consultando pedidos na Appmax...'
-        : 'Gerando todas as guias e sincronizando com a Appmax...'
+        ? 'Consultando pedidos novos na Appmax...'
+        : 'Processando somente pedidos novos (sem duplicar)...'
     });
 
     const CHUNK_SIZE = 12;
@@ -357,8 +557,8 @@ export default function AdminAppmaxPage() {
           done: Math.min(offset + slice.length, targetIds.length),
           total: targetIds.length,
           label: previewOnly
-            ? 'Consultando pedidos na Appmax...'
-            : 'Gerando todas as guias e sincronizando com a Appmax...'
+            ? 'Consultando pedidos novos na Appmax...'
+            : 'Processando somente pedidos novos (sem duplicar)...'
         });
       }
 
@@ -366,13 +566,37 @@ export default function AdminAppmaxPage() {
         const okIds = accumulated.filter((r) => r.ok).map((r) => r.orderId);
         setCheckedBatchOrderIds(okIds);
         toast(
-          `${okIds.length} de ${accumulated.length} pedido(s) prontos! Clique em "Processar" ou "Baixar CSV Completo" para gerar 100% das guias.`,
+          `${okIds.length} pedido(s) novos prontos para processar (${alreadyInPanelIds.length} já processados antes foram ignorados).`,
           'success'
         );
       } else {
+        // Immediately mark newly processed orders in existingPanelMap so they cannot be processed twice!
+        const updatedExisting: Record<string, ExistingPanelEntry> = { ...existingPanelMap };
+        for (const r of accumulated) {
+          const code = (r.trackingCode || r.preview?.existingTrackingCode || '').trim();
+          if (r.ok && code) {
+            const rawEmail = (r.customerEmail || r.preview?.customerEmail || '').trim();
+            updatedExisting[r.orderId] = {
+              trackingCode: code,
+              customerName: (r.customerName || r.preview?.customerName || '').trim(),
+              customerEmail: rawEmail === 'cliente@comprador.com' ? '' : rawEmail,
+              customerDocument: (r.customerDocument || r.preview?.customerDocument || '')
+                .toString()
+                .replace(/\D/g, ''),
+              appmaxSynced: Boolean(r.appmaxSynced)
+            };
+          }
+        }
+        setExistingPanelMap(updatedExisting);
+        setCheckedBatchOrderIds([]);
+
         await Promise.all([loadAccountsAndCatalog(), loadAppmaxShipments()]);
+        const skippedNote =
+          alreadyInPanelIds.length > 0 || inFileDuplicateCount > 0
+            ? ` (${alreadyInPanelIds.length} já no painel + ${inFileDuplicateCount} repetidos no arquivo ignorados do processamento)`
+            : '';
         toast(
-          `100% concluído! ${accumulated.length} guia(s) prontas (${totalCreated} nova(s), ${totalLinked} vinculada(s), ${totalSynced} liberada(s) via API).`,
+          `${accumulated.length} pedido(s) novos processados (${totalCreated} criado(s), ${totalLinked} vinculado(s), ${totalSynced} liberado(s) via API)${skippedNote}!`,
           'success'
         );
       }
@@ -384,90 +608,86 @@ export default function AdminAppmaxPage() {
   };
 
   const handleDownloadProcessedBatchCsv = async () => {
-    const targetCount =
-      checkedBatchOrderIds.length > 0 ? checkedBatchOrderIds.length : parsedInputIds.length;
-    if (targetCount === 0 && batchRows.length === 0) {
+    if (allInputOrderLines.length === 0 && batchRows.length === 0) {
       toast('Cole os IDs ou suba o CSV da Appmax primeiro.', 'error');
       return;
     }
 
-    // If any row in the batch doesn't have a generated tracking code yet (e.g. user only ran Preview), process automatically so 100% of rows are included!
-    let sourceRows = batchRows;
-    const readyCount = sourceRows.filter(
-      (r) => r.ok && (r.trackingCode || r.preview?.existingTrackingCode)
-    ).length;
+    // Build lookup map starting with orders already in the panel
+    const mergedByOrderId = new Map<
+      string,
+      { code: string; email: string; cpf: string; name: string }
+    >();
 
-    if (sourceRows.length === 0 || readyCount < targetCount) {
-      const processed = await runBatchOperation(false);
-      if (processed.length === 0) return;
-      sourceRows = processed;
+    for (const [oid, entry] of Object.entries(existingPanelMap)) {
+      if (entry.trackingCode) {
+        mergedByOrderId.set(oid, {
+          code: entry.trackingCode,
+          email: entry.customerEmail || '',
+          cpf: entry.customerDocument || '',
+          name: entry.customerName || ''
+        });
+      }
     }
 
-    const enriched = sourceRows
-      .map((r, idx) => {
-        const code = (r.trackingCode || r.preview?.existingTrackingCode || '').trim();
-        const link = code ? getPublicLink(code) : '';
+    for (const r of batchRows) {
+      const code = (r.trackingCode || r.preview?.existingTrackingCode || '').trim();
+      if (code) {
         const rawEmail = (r.customerEmail || r.preview?.customerEmail || '').trim();
-        const email = rawEmail === 'cliente@comprador.com' ? '' : rawEmail;
-        const cpf = (r.customerDocument || r.preview?.customerDocument || '')
-          .toString()
-          .replace(/\D/g, '');
-        const name = (r.customerName || r.preview?.customerName || '').trim();
-        return { idx, orderId: r.orderId, code, link, email, cpf, name };
-      })
-      .filter((x) => Boolean(x.code));
-
-    if (enriched.length === 0) {
-      toast('Nenhuma guia gerada para exportar.', 'error');
-      return;
+        mergedByOrderId.set(r.orderId, {
+          code,
+          email: rawEmail === 'cliente@comprador.com' ? '' : rawEmail,
+          cpf: (r.customerDocument || r.preview?.customerDocument || '')
+            .toString()
+            .replace(/\D/g, ''),
+          name: (r.customerName || r.preview?.customerName || '').trim()
+        });
+      }
     }
 
-    enriched.sort((a, b) => {
-      if (batchSortBy === 'ID_ASC') return Number(a.orderId) - Number(b.orderId);
-      if (batchSortBy === 'ID_DESC') return Number(b.orderId) - Number(a.orderId);
-      if (batchSortBy === 'EMAIL_ASC') {
-        return (a.email || a.orderId).localeCompare(b.email || b.orderId);
+    // Process ONLY the remaining new unique IDs that don't have a panel tracking code yet
+    const missingNewIds = parsedInputIds.filter((id) => !mergedByOrderId.has(id));
+    if (missingNewIds.length > 0) {
+      const processed = await runBatchOperation(false);
+      for (const r of processed) {
+        const code = (r.trackingCode || r.preview?.existingTrackingCode || '').trim();
+        if (code) {
+          const rawEmail = (r.customerEmail || r.preview?.customerEmail || '').trim();
+          mergedByOrderId.set(r.orderId, {
+            code,
+            email: rawEmail === 'cliente@comprador.com' ? '' : rawEmail,
+            cpf: (r.customerDocument || r.preview?.customerDocument || '')
+              .toString()
+              .replace(/\D/g, ''),
+            name: (r.customerName || r.preview?.customerName || '').trim()
+          });
+        }
       }
-      if (batchSortBy === 'NAME_ASC') {
-        return (a.name || a.orderId).localeCompare(b.name || b.orderId);
-      }
-      return a.idx - b.idx;
+    }
+
+    // Output 100% of original CSV lines (including duplicate lines sent by Appmax AND previously processed orders!)
+    const sourceOrderLines =
+      allInputOrderLines.length > 0 ? allInputOrderLines : batchRows.map((r) => r.orderId);
+
+    const items = sourceOrderLines.map((oid, idx) => {
+      const found = mergedByOrderId.get(oid);
+      return {
+        idx,
+        orderId: oid,
+        code: found?.code || '',
+        email: found?.email || '',
+        cpf: found?.cpf || '',
+        name: found?.name || ''
+      };
     });
 
-    const header =
-      batchDeliveryFormat === 'CODE_AND_LINK'
-        ? '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento,Link de Rastreamento'
-        : '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento';
-
-    const lines = [
-      header,
-      ...enriched.map((item) => {
-        const col1 =
-          batchCol1 === 'EMAIL'
-            ? item.email || item.orderId
-            : batchCol1 === 'CPF'
-              ? item.cpf || item.orderId
-              : item.orderId;
-        const col2 =
-          batchDeliveryFormat === 'LINK'
-            ? item.link
-            : batchDeliveryFormat === 'CODE_AND_LINK'
-              ? `${item.code},${item.link}`
-              : item.code;
-        return `${col1},${col2}`;
-      })
-    ];
-
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `appmax_rastreios_${enriched.length}_pedidos_${new Date().toISOString().slice(0, 10)}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    toast(`CSV baixado com todos os ${enriched.length} pedido(s)!`, 'success');
+    const count = triggerCsvFileDownload(items, 'appmax_rastreios');
+    if (count > 0) {
+      toast(
+        `CSV completo baixado com todas as ${count} linha(s) (incluindo linhas repetidas exigidas pela Appmax)!`,
+        'success'
+      );
+    }
   };
 
   const handleCopyLink = async (code: string) => {
@@ -939,8 +1159,10 @@ export default function AdminAppmaxPage() {
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-slate-900">
                 1. IDs dos Pedidos ou CSV da Appmax{' '}
-                {parsedInputIds.length > 0 && (
-                  <span className="text-emerald-700">({parsedInputIds.length} detectados)</span>
+                {allInputOrderLines.length > 0 && (
+                  <span className="text-emerald-700">
+                    ({allInputOrderLines.length} linha(s) • {parsedInputIds.length} único(s))
+                  </span>
                 )}
               </label>
               <div className="flex items-center gap-2">
@@ -966,14 +1188,18 @@ export default function AdminAppmaxPage() {
                     onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (!file) return;
-                      const ids = parseOrderIdsFromText(await file.text());
-                      if (ids.length === 0) {
+                      const lines = parseOrderLinesPreservingDuplicates(await file.text());
+                      if (lines.length === 0) {
                         toast('Nenhum ID numérico encontrado no arquivo.', 'error');
                       } else {
-                        setRawIdsInput(ids.join('\n'));
+                        const uniqCount = new Set(lines).size;
+                        setRawIdsInput(lines.join('\n'));
                         setBatchRows([]);
                         setCheckedBatchOrderIds([]);
-                        toast(`${ids.length} pedido(s) carregado(s)!`, 'success');
+                        toast(
+                          `${lines.length} linha(s) carregadas do CSV (${uniqCount} pedido(s) único(s) — linhas repetidas mantidas no CSV)!`,
+                          'success'
+                        );
                       }
                       e.target.value = '';
                     }}
@@ -987,9 +1213,36 @@ export default function AdminAppmaxPage() {
               rows={5}
               value={rawIdsInput}
               onChange={(e) => setRawIdsInput(e.target.value)}
-              placeholder={`Cole os IDs pendentes da Appmax (um por linha ou separados por vírgula):\n137661957\n137661814\n137661750...`}
+              placeholder={`Cole os IDs pendentes da Appmax ou suba o CSV:\n137661957\n137661814\n137661750...`}
               className="w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-xs font-mono text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900"
             />
+
+            {allInputOrderLines.length > 0 && (
+              <div className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] text-slate-700 flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="font-semibold text-slate-900">
+                  CSV de saída: {allInputOrderLines.length} linha(s)
+                </span>
+                {inFileDuplicateCount > 0 && (
+                  <span className="text-amber-800 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5 font-medium">
+                    {inFileDuplicateCount} repetida(s) no arquivo (mantidas no CSV, sem processar 2x)
+                  </span>
+                )}
+                {checkingDuplicates ? (
+                  <span className="text-slate-500">Verificando duplicados no painel...</span>
+                ) : (
+                  <>
+                    {alreadyInPanelIds.length > 0 && (
+                      <span className="text-blue-800 bg-blue-50 border border-blue-200 rounded px-1.5 py-0.5 font-medium">
+                        {alreadyInPanelIds.length} já no painel (removidos do processamento, mantidos no CSV)
+                      </span>
+                    )}
+                    <span className="text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-1.5 py-0.5 font-semibold">
+                      {newIdsToProcess.length} novo(s) p/ processar
+                    </span>
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           {/* Right Column: Clean Product & Delivery Rules */}
@@ -1192,42 +1445,51 @@ export default function AdminAppmaxPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
-                disabled={batchBusy || parsedInputIds.length === 0}
+                disabled={batchBusy || csvFastBusy || allInputOrderLines.length === 0}
+                onClick={handleDownloadCsvOnlyWithoutPanel}
+                title="Preenche todas as linhas do CSV (inclusive repetidas) e baixa na hora sem adicionar pedidos ao painel"
+                className="h-9 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                {csvFastBusy
+                  ? 'Gerando CSV...'
+                  : `Apenas Baixar Arquivo CSV (${allInputOrderLines.length || 0} linhas)`}
+              </button>
+
+              <button
+                type="button"
+                disabled={batchBusy || csvFastBusy || newIdsToProcess.length === 0}
                 onClick={() => runBatchOperation(true)}
                 className="h-9 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 <DownloadCloud className="w-3.5 h-3.5" />
-                Consultar Prévia ({parsedInputIds.length || 0})
+                Consultar Prévia Novos ({newIdsToProcess.length})
               </button>
 
               <button
                 type="button"
-                disabled={batchBusy || parsedInputIds.length === 0}
+                disabled={batchBusy || csvFastBusy || newIdsToProcess.length === 0}
                 onClick={() => runBatchOperation(false)}
                 className="h-9 inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${batchBusy ? 'animate-spin' : ''}`} />
-                Processar &amp; Liberar via API (
-                {checkedBatchOrderIds.length > 0
-                  ? checkedBatchOrderIds.length
-                  : parsedInputIds.length || 0}
+                Processar Só Novos no Painel (
+                {checkedBatchOrderIds.filter((id) => !existingPanelMap[id]).length > 0
+                  ? checkedBatchOrderIds.filter((id) => !existingPanelMap[id]).length
+                  : newIdsToProcess.length}
                 )
               </button>
             </div>
 
-            {parsedInputIds.length > 0 && (
+            {allInputOrderLines.length > 0 && (
               <button
                 type="button"
-                disabled={batchBusy}
+                disabled={batchBusy || csvFastBusy}
                 onClick={handleDownloadProcessedBatchCsv}
-                className="h-9 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                className="h-9 inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
-                Gerar &amp; Baixar CSV Completo (
-                {checkedBatchOrderIds.length > 0
-                  ? checkedBatchOrderIds.length
-                  : parsedInputIds.length}
-                )
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                Processar Novos ({newIdsToProcess.length}) + Baixar CSV ({allInputOrderLines.length} linhas)
               </button>
             )}
           </div>

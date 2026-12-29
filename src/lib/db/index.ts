@@ -218,6 +218,12 @@ const SCHEMA_STATEMENTS = [
     is_active INTEGER NOT NULL DEFAULT 1,
     last_sync_at TEXT,
     created_at TEXT NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS appmax_csv_codes (
+    order_id TEXT PRIMARY KEY,
+    tracking_code TEXT NOT NULL,
+    country_code TEXT NOT NULL DEFAULT 'AR',
+    created_at TEXT NOT NULL
   )`
 ];
 
