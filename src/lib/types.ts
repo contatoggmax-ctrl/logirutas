@@ -231,6 +231,7 @@ export interface Shipment {
   estimatedMin: string;
   estimatedMax: string;
   internalNotes: string | null;
+  orderCreatedAt?: string | null;
   createdAt: string;
   updatedAt: string;
   deliveredAt: string | null;

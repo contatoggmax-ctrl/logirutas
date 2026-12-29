@@ -10,7 +10,7 @@ import {
 } from '@/lib/db/queries';
 import { normalizeCountryCode } from '@/lib/constants/countries';
 import { buildStatusTemplateEs } from '@/lib/constants/statuses';
-import { calculateEstimatedDelivery } from '@/lib/utils/dates';
+import { calculateEstimatedDelivery, parseExternalOrderDateToIso } from '@/lib/utils/dates';
 import {
   recomputeShipmentEstimatedDates,
   scheduleHybridAutoEvents
@@ -357,6 +357,14 @@ export async function importAppmaxOrderPayload(
     throw new Error('Pedido Appmax sem ID identificador.');
   }
 
+  const rawOrderDate = pickStr(
+    nestedOrder.created_at,
+    rawData.created_at,
+    nestedOrder.paid_at,
+    rawData.paid_at
+  );
+  const parsedOrderDateIso = parseExternalOrderDateToIso(rawOrderDate);
+
   const shopifyOrderIdFromMeta = pickStr(
     metadataObj.shopify_order_id,
     metadataObj.shopifyOrderId
@@ -487,9 +495,10 @@ export async function importAppmaxOrderPayload(
         sql: `UPDATE shipments
               SET gateway_order_id = ?,
                   appmax_account_id = COALESCE(appmax_account_id, ?),
-                  customer_document = COALESCE(customer_document, ?)
+                  customer_document = COALESCE(customer_document, ?),
+                  order_created_at = COALESCE(order_created_at, ?)
               WHERE id = ?`,
-        args: [orderId, account.id, customerDocument, existingId]
+        args: [orderId, account.id, customerDocument, parsedOrderDateIso, existingId]
       })
       .catch(() => {});
 
@@ -713,8 +722,8 @@ export async function importAppmaxOrderPayload(
       customer_name, customer_email, customer_phone, customer_document, gateway_order_id,
       address_line1, address_line2, neighborhood, city, state, postal_code,
       shipping_model_id, current_status, auto_progression, partner_handoff_enabled, absent_retry_enabled,
-      estimated_min, estimated_max, internal_notes, created_at, updated_at, delivered_at
-    ) VALUES (?, ?, ?, NULL, NULL, ?, 'MANUAL', NULL, NULL, ?, 'PENDING', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      estimated_min, estimated_max, internal_notes, order_created_at, created_at, updated_at, delivered_at
+    ) VALUES (?, ?, ?, NULL, NULL, ?, 'MANUAL', NULL, NULL, ?, 'PENDING', NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     args: [
       shipmentId,
       trackingCode,
@@ -738,6 +747,7 @@ export async function importAppmaxOrderPayload(
       estimatedMin,
       estimatedMax,
       `Pedido ${orderNumberLabel} recebido direto via API/Webhook Appmax (${account.accountLabel}).`,
+      parsedOrderDateIso || nowIso,
       nowIso,
       nowIso
     ]

@@ -31,7 +31,9 @@ export async function GET(req: NextRequest) {
         shopifyStoreId: storeFilter,
         appmaxOnly: searchParams.get('appmaxOnly') === '1',
         appmaxAccountId: searchParams.get('appmaxAccountId') || undefined,
-        appmaxSyncStatus: searchParams.get('appmaxSyncStatus') || undefined
+        appmaxSyncStatus: searchParams.get('appmaxSyncStatus') || undefined,
+        dateFrom: searchParams.get('dateFrom') || undefined,
+        dateTo: searchParams.get('dateTo') || undefined
       }),
       getDashboardMetrics(storeFilter),
       getPortalSettings()

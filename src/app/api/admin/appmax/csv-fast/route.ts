@@ -107,6 +107,7 @@ export async function POST(req: NextRequest) {
         customerName: string;
         customerEmail: string;
         customerDocument: string;
+        appmaxSynced: boolean;
         source: 'PANEL' | 'CSV_CACHE' | 'NEW_CSV_ONLY';
       }
     > = {};
@@ -121,6 +122,7 @@ export async function POST(req: NextRequest) {
           customerName: existingInPanel[oid].customerName,
           customerEmail: existingInPanel[oid].customerEmail,
           customerDocument: existingInPanel[oid].customerDocument,
+          appmaxSynced: existingInPanel[oid].appmaxSynced,
           source: 'PANEL'
         };
         continue;
@@ -132,6 +134,7 @@ export async function POST(req: NextRequest) {
           customerName: '',
           customerEmail: '',
           customerDocument: '',
+          appmaxSynced: false,
           source: 'CSV_CACHE'
         };
         continue;
@@ -167,6 +170,7 @@ export async function POST(req: NextRequest) {
         customerName: '',
         customerEmail: '',
         customerDocument: '',
+        appmaxSynced: false,
         source: 'NEW_CSV_ONLY'
       };
       generatedNewCount++;

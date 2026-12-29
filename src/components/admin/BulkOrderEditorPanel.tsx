@@ -441,10 +441,10 @@ export function BulkOrderEditorPanel({
                 className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900"
               >
                 <option value="SELECTED">
-                  Aplicar nos selecionados na tabela ({selectedIds.length})
+                  Aplicar só nos selecionados na tabela ({selectedIds.length})
                 </option>
                 <option value="VISIBLE_LIST">
-                  Aplicar em todos da lista filtrada abaixo ({visibleIds.length})
+                  Aplicar só nos pedidos filtrados na tela ({visibleIds.length}) — sem mexer nos outros
                 </option>
                 {mode === 'SHOPIFY_OR_GLOBAL' && (
                   <option value="PENDING_IN_STORE">

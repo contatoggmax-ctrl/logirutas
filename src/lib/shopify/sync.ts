@@ -201,8 +201,8 @@ export async function importShopifyOrderPayload(
       shopify_sync_status, shopify_sync_error, shopify_fulfillment_id, customer_name, customer_email,
       customer_phone, customer_document, gateway_order_id, address_line1, address_line2, neighborhood, city, state, postal_code,
       shipping_model_id, current_status, auto_progression, partner_handoff_enabled, absent_retry_enabled,
-      estimated_min, estimated_max, internal_notes, created_at, updated_at, delivered_at
-    ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      estimated_min, estimated_max, internal_notes, order_created_at, created_at, updated_at, delivered_at
+    ) VALUES (?, ?, ?, ?, ?, ?, 'PENDING_APPROVAL', NULL, NULL, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     args: [
       shipmentId,
       trackingCode,
@@ -227,6 +227,7 @@ export async function importShopifyOrderPayload(
       estimatedMin,
       estimatedMax,
       `Pedido ${orderNumberLabel} recebido da loja ${store.storeLabel}${shippingTitle ? ` (Frete Shopify: ${shippingTitle})` : ''}.`,
+      orderCreatedIso,
       nowIso,
       nowIso
     ]

@@ -19,7 +19,7 @@ import {
 } from '@/lib/constants/exportColumns';
 
 type MatchKey = 'ORDER_ID' | 'EMAIL' | 'CPF' | 'SHOPIFY_ID' | 'CUSTOM';
-type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
+type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY' | 'ONLY_NEW_APPMAX';
 type ModalTab = 'DIRECT_EXPORT' | 'COMPLETE_APPMAX_FILE';
 type TrackingFormat = 'CODE' | 'LINK' | 'CODE_AND_LINK';
 type SortBy =
@@ -57,13 +57,19 @@ export function AppmaxCsvExportModal({
   onClose,
   shopifyStoreId,
   storeLabel,
-  selectedIds
+  selectedIds,
+  initialDateFrom,
+  initialDateTo,
+  initialOnlyNew
 }: {
   open: boolean;
   onClose: () => void;
   shopifyStoreId: string;
   storeLabel: string;
   selectedIds: string[];
+  initialDateFrom?: string;
+  initialDateTo?: string;
+  initialOnlyNew?: boolean;
 }) {
   const { toast } = useToast();
   const { stores, realStores } = useAdminStore();
@@ -77,8 +83,14 @@ export function AppmaxCsvExportModal({
   const [sortBy, setSortBy] = useState<SortBy>('NEWEST');
   const [selectedColumns, setSelectedColumns] = useState<ExportColumnKey[]>(DEFAULT_COMPLETE_COLUMNS);
   const [delimiter, setDelimiter] = useState<',' | ';'>(',');
-  const [scope, setScope] = useState<ExportScope>(selectedIds.length > 0 ? 'SELECTED' : 'ALL');
-  const [days, setDays] = useState<string>('ALL');
+  const [scope, setScope] = useState<ExportScope>(
+    selectedIds.length > 0 ? 'SELECTED' : initialOnlyNew ? 'ONLY_NEW_APPMAX' : 'ALL'
+  );
+  const [days, setDays] = useState<string>(
+    initialDateFrom || initialDateTo ? 'CUSTOM' : 'ALL'
+  );
+  const [customDateFrom, setCustomDateFrom] = useState<string>(initialDateFrom || '');
+  const [customDateTo, setCustomDateTo] = useState<string>(initialDateTo || '');
   const [includeHeader, setIncludeHeader] = useState<boolean>(true);
   const [loading, setLoading] = useState(false);
   const [totalValid, setTotalValid] = useState(0);
@@ -92,6 +104,12 @@ export function AppmaxCsvExportModal({
   const [baseUrl, setBaseUrl] = useState<string>('https://logirutas.vercel.app');
   const [appmaxLineIds, setAppmaxLineIds] = useState<string[]>([]);
   const [csvOnlyWithoutPanel, setCsvOnlyWithoutPanel] = useState<boolean>(true);
+  const [downloadOnlyNewTemplate, setDownloadOnlyNewTemplate] = useState<boolean>(
+    Boolean(initialOnlyNew)
+  );
+  const [alreadyProcessedByAppmaxId, setAlreadyProcessedByAppmaxId] = useState<
+    Record<string, boolean>
+  >({});
   const [codeByAppmaxId, setCodeByAppmaxId] = useState<Record<string, string>>({});
   const [metaByAppmaxId, setMetaByAppmaxId] = useState<
     Record<string, { email: string; cpf: string }>
@@ -124,7 +142,17 @@ export function AppmaxCsvExportModal({
 
   useEffect(() => {
     if (open) {
-      setScope(selectedIds.length > 0 ? 'SELECTED' : 'ALL');
+      setScope(
+        selectedIds.length > 0 ? 'SELECTED' : initialOnlyNew ? 'ONLY_NEW_APPMAX' : 'ALL'
+      );
+      if (initialDateFrom || initialDateTo) {
+        setDays('CUSTOM');
+        setCustomDateFrom(initialDateFrom || '');
+        setCustomDateTo(initialDateTo || '');
+      }
+      if (initialOnlyNew !== undefined) {
+        setDownloadOnlyNewTemplate(Boolean(initialOnlyNew));
+      }
       if (selectedIds.length > 0) {
         setFilterStoreId(shopifyStoreId || 'ALL');
       } else if (realStores.length > 1) {
@@ -133,7 +161,15 @@ export function AppmaxCsvExportModal({
         setFilterStoreId(shopifyStoreId || 'ALL');
       }
     }
-  }, [open, selectedIds.length, realStores.length, shopifyStoreId]);
+  }, [
+    open,
+    selectedIds.length,
+    realStores.length,
+    shopifyStoreId,
+    initialDateFrom,
+    initialDateTo,
+    initialOnlyNew
+  ]);
 
   const toggleColumn = (key: ExportColumnKey) => {
     setSelectedColumns((prev) => {
@@ -167,6 +203,8 @@ export function AppmaxCsvExportModal({
           includeHeader,
           shopifyStoreId: filterStoreId,
           days,
+          dateFrom: days === 'CUSTOM' ? customDateFrom : undefined,
+          dateTo: days === 'CUSTOM' ? customDateTo : undefined,
           shipmentIds: selectedIds
         })
       });
@@ -195,6 +233,8 @@ export function AppmaxCsvExportModal({
     includeHeader,
     filterStoreId,
     days,
+    customDateFrom,
+    customDateTo,
     selectedIds,
     toast
   ]);
@@ -224,19 +264,28 @@ export function AppmaxCsvExportModal({
           if (res.ok && data.ok) {
             const rawMap: Record<
               string,
-              { code: string; customerEmail: string; customerDocument: string }
+              {
+                code: string;
+                customerEmail: string;
+                customerDocument: string;
+                appmaxSynced?: boolean;
+                source?: 'PANEL' | 'CSV_CACHE' | 'NEW_CSV_ONLY';
+              }
             > = data.codeMap || {};
             const nextCodes: Record<string, string> = {};
             const nextMeta: Record<string, { email: string; cpf: string }> = {};
+            const nextAlready: Record<string, boolean> = {};
             for (const [oid, v] of Object.entries(rawMap)) {
               nextCodes[oid] = v.code;
               nextMeta[oid] = {
                 email: v.customerEmail || '',
                 cpf: v.customerDocument || ''
               };
+              nextAlready[oid] = Boolean(v.source === 'PANEL' || v.appmaxSynced);
             }
             setCodeByAppmaxId(nextCodes);
             setMetaByAppmaxId(nextMeta);
+            setAlreadyProcessedByAppmaxId(nextAlready);
             toast(
               `${lineIds.length} linha(s) do CSV prontas (${uniqueIds.length} pedido(s) único(s), sem processar no painel)!`,
               'success'
@@ -244,6 +293,24 @@ export function AppmaxCsvExportModal({
           }
           return;
         }
+
+        // First check which orders were ALREADY processed in panel / synced to Appmax before generating missing ones
+        const dupRes = await fetch('/api/admin/appmax/csv-fast', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            action: 'CHECK_DUPLICATES',
+            orderIds: uniqueIds
+          })
+        });
+        const dupData = await dupRes.json().catch(() => ({}));
+        const nextAlready: Record<string, boolean> = {};
+        if (dupData?.existingInPanel) {
+          for (const oid of Object.keys(dupData.existingInPanel)) {
+            nextAlready[oid] = true;
+          }
+        }
+        setAlreadyProcessedByAppmaxId(nextAlready);
 
         // Process only unique IDs (duplicates in the CSV and orders already in the panel are never created twice!)
         const res = await fetch('/api/admin/shipments/export-appmax', {
@@ -312,8 +379,24 @@ export function AppmaxCsvExportModal({
     [storeShipments]
   );
 
+  const activeTemplateLineIds = useMemo(
+    () =>
+      downloadOnlyNewTemplate
+        ? appmaxLineIds.filter((aid) => !alreadyProcessedByAppmaxId[aid])
+        : appmaxLineIds,
+    [appmaxLineIds, downloadOnlyNewTemplate, alreadyProcessedByAppmaxId]
+  );
+
   const handleDownloadCompletedAppmaxFile = () => {
-    const rows = appmaxLineIds.map((aid, idx) => {
+    if (activeTemplateLineIds.length === 0) {
+      toast(
+        'Nenhum pedido novo pendente neste arquivo (todos já foram processados/enviados anteriormente)!',
+        'info'
+      );
+      return;
+    }
+
+    const rows = activeTemplateLineIds.map((aid, idx) => {
       const code = (codeByAppmaxId[aid] || '').trim();
       const ship = code ? shipmentByCode.get(code) : undefined;
       const meta = metaByAppmaxId[aid];
@@ -542,6 +625,9 @@ export function AppmaxCsvExportModal({
                       className="w-full h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800"
                     >
                       <option value="ALL">Todas</option>
+                      <option value="ONLY_NEW_APPMAX">
+                        Apenas Novos (não enviados p/ Appmax)
+                      </option>
                       <option value="SYNCED_ONLY">Sincronizadas</option>
                       {selectedIds.length > 0 && (
                         <option value="SELECTED">Selecionadas ({selectedIds.length})</option>
@@ -560,6 +646,7 @@ export function AppmaxCsvExportModal({
                       className="w-full h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800 disabled:opacity-50"
                     >
                       <option value="ALL">Tudo</option>
+                      <option value="CUSTOM">Por Datas (Dia X até Dia Y)</option>
                       <option value="30">30 dias</option>
                       <option value="10">10 dias</option>
                       <option value="1">Hoje</option>
@@ -567,6 +654,33 @@ export function AppmaxCsvExportModal({
                   </div>
                 </div>
               </div>
+
+              {days === 'CUSTOM' && scope !== 'SELECTED' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 bg-slate-50 border border-slate-200 rounded-lg p-3">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Do dia (Data Inicial)
+                    </label>
+                    <input
+                      type="date"
+                      value={customDateFrom}
+                      onChange={(e) => setCustomDateFrom(e.target.value)}
+                      className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-slate-700 mb-1">
+                      Até o dia (Data Final)
+                    </label>
+                    <input
+                      type="date"
+                      value={customDateTo}
+                      onChange={(e) => setCustomDateTo(e.target.value)}
+                      className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800"
+                    />
+                  </div>
+                </div>
+              )}
 
               {matchKey === 'CUSTOM' && (
                 <div className="rounded-lg border border-slate-200 bg-slate-50 p-3.5 space-y-3">
@@ -699,21 +813,35 @@ export function AppmaxCsvExportModal({
             </>
           ) : (
             <div className="space-y-4">
-              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2">
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+              <div className="rounded-lg border border-slate-200 bg-slate-50 px-3.5 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={csvOnlyWithoutPanel}
+                      onChange={(e) => setCsvOnlyWithoutPanel(e.target.checked)}
+                      className="rounded border-slate-300"
+                    />
+                    <span>
+                      Apenas baixar arquivo CSV (não processar pedidos novos no painel)
+                    </span>
+                  </label>
+                  <span className="text-[11px] text-slate-500">
+                    Mantém linhas repetidas exigidas pela Appmax
+                  </span>
+                </div>
+
+                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-800 cursor-pointer">
                   <input
                     type="checkbox"
-                    checked={csvOnlyWithoutPanel}
-                    onChange={(e) => setCsvOnlyWithoutPanel(e.target.checked)}
+                    checked={downloadOnlyNewTemplate}
+                    onChange={(e) => setDownloadOnlyNewTemplate(e.target.checked)}
                     className="rounded border-slate-300"
                   />
                   <span>
-                    Apenas baixar arquivo CSV (não processar pedidos novos no painel)
+                    Baixar apenas pedidos NOVOS (não incluir pedidos já processados ou já enviados p/ Appmax)
                   </span>
                 </label>
-                <span className="text-[11px] text-slate-500">
-                  Mantém 100% das linhas do CSV (inclusive pedidos repetidos)
-                </span>
               </div>
 
               <div className="rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 p-4 text-center space-y-2">
@@ -789,11 +917,13 @@ export function AppmaxCsvExportModal({
 
                   <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
                     <span className="font-semibold text-slate-800">
-                      {appmaxLineIds.filter((id) => Boolean(codeByAppmaxId[id])).length} de{' '}
-                      {appmaxLineIds.length} linha(s) prontas
-                      {duplicateTemplateLineCount > 0
-                        ? ` (${uniqueAppmaxIds.length} pedidos únicos • ${duplicateTemplateLineCount} repetidas mantidas no CSV)`
-                        : ''}
+                      {activeTemplateLineIds.filter((id) => Boolean(codeByAppmaxId[id])).length} de{' '}
+                      {activeTemplateLineIds.length} linha(s) prontas para baixar
+                      {downloadOnlyNewTemplate && appmaxLineIds.length > activeTemplateLineIds.length
+                        ? ` (${appmaxLineIds.length - activeTemplateLineIds.length} já processadas antes ocultadas)`
+                        : duplicateTemplateLineCount > 0
+                          ? ` (${uniqueAppmaxIds.length} pedidos únicos • ${duplicateTemplateLineCount} repetidas mantidas no CSV)`
+                          : ''}
                       :
                     </span>
                     <label className="inline-flex items-center gap-1.5 text-slate-600 cursor-pointer">
@@ -808,7 +938,7 @@ export function AppmaxCsvExportModal({
                   </div>
 
                   <div className="border border-slate-200 rounded-lg divide-y divide-slate-100 max-h-56 overflow-y-auto">
-                    {appmaxLineIds.map((aid, lineIdx) => {
+                    {activeTemplateLineIds.map((aid, lineIdx) => {
                       const code = codeByAppmaxId[aid] || '';
                       return (
                         <div
@@ -864,14 +994,14 @@ export function AppmaxCsvExportModal({
           ) : (
             <button
               type="button"
-              disabled={appmaxLineIds.length === 0 || matchingBusy}
+              disabled={activeTemplateLineIds.length === 0 || matchingBusy}
               onClick={handleDownloadCompletedAppmaxFile}
               className="h-8 inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-40"
             >
               <Download className="w-3.5 h-3.5" />
-              Baixar CSV Completo (
-              {appmaxLineIds.filter((id) => Boolean(codeByAppmaxId[id])).length}/
-              {appmaxLineIds.length} linhas)
+              {downloadOnlyNewTemplate ? 'Baixar Apenas Novos' : 'Baixar CSV Completo'} (
+              {activeTemplateLineIds.filter((id) => Boolean(codeByAppmaxId[id])).length}/
+              {activeTemplateLineIds.length} linhas)
             </button>
           )}
         </div>

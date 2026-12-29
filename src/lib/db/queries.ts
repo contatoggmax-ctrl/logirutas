@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { Row } from '@libsql/client';
 import { getDb } from './index';
 import { COUNTRIES } from '@/lib/constants/countries';
+import { dateBoundaryToUtcIso } from '@/lib/utils/dates';
 import {
   AppmaxAccount,
   AppmaxSyncStatus,
@@ -200,6 +201,7 @@ export function mapShipmentRow(row: Row): Shipment {
     estimatedMin: String(row.estimated_min),
     estimatedMax: String(row.estimated_max),
     internalNotes: row.internal_notes ? String(row.internal_notes) : null,
+    orderCreatedAt: row.order_created_at ? String(row.order_created_at) : null,
     createdAt: String(row.created_at),
     updatedAt: String(row.updated_at),
     deliveredAt: row.delivered_at ? String(row.delivered_at) : null,
@@ -445,6 +447,8 @@ export interface ShipmentFilterOptions {
   appmaxOnly?: boolean;
   appmaxAccountId?: string;
   appmaxSyncStatus?: string;
+  dateFrom?: string;
+  dateTo?: string;
 }
 
 export async function listShipments(filters: ShipmentFilterOptions = {}): Promise<Shipment[]> {
@@ -499,6 +503,17 @@ export async function listShipments(filters: ShipmentFilterOptions = {}): Promis
       args.push(filters.appmaxSyncStatus);
     }
   }
+  const fromIso = dateBoundaryToUtcIso(filters.dateFrom, false);
+  if (fromIso) {
+    clauses.push('COALESCE(s.order_created_at, s.created_at) >= ?');
+    args.push(fromIso);
+  }
+  const toIso = dateBoundaryToUtcIso(filters.dateTo, true);
+  if (toIso) {
+    clauses.push('COALESCE(s.order_created_at, s.created_at) <= ?');
+    args.push(toIso);
+  }
+
   if (filters.search && filters.search.trim()) {
     const term = `%${filters.search.trim().replace(/^#/, '').toLowerCase()}%`;
     clauses.push(
@@ -513,7 +528,7 @@ export async function listShipments(filters: ShipmentFilterOptions = {}): Promis
           FROM shipments s
           LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
           ${whereSql}
-          ORDER BY s.created_at DESC
+          ORDER BY COALESCE(s.order_created_at, s.created_at) DESC, s.created_at DESC
           LIMIT 1000`,
     args
   });

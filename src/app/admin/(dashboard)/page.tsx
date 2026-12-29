@@ -70,10 +70,12 @@ export default function AdminDashboardPage() {
   const [country, setCountry] = useState('ALL');
   const [status, setStatus] = useState('ALL');
   const [shopifySyncStatus, setShopifySyncStatus] = useState('ALL');
+  const [dateFrom, setDateFrom] = useState('');
+  const [dateTo, setDateTo] = useState('');
 
   useEffect(() => {
     setSelectedIds([]);
-  }, [selectedStoreId]);
+  }, [selectedStoreId, dateFrom, dateTo]);
 
   const fetchDashboard = useCallback(async () => {
     if (loadingStores) return;
@@ -84,6 +86,8 @@ export default function AdminDashboardPage() {
       if (country !== 'ALL') params.set('country', country);
       if (status !== 'ALL') params.set('status', status);
       if (shopifySyncStatus !== 'ALL') params.set('shopifySyncStatus', shopifySyncStatus);
+      if (dateFrom) params.set('dateFrom', dateFrom);
+      if (dateTo) params.set('dateTo', dateTo);
       if (selectedStoreId && selectedStoreId !== 'ALL') {
         params.set('shopifyStoreId', selectedStoreId);
       }
@@ -107,7 +111,17 @@ export default function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [loadingStores, search, country, status, shopifySyncStatus, selectedStoreId, toast]);
+  }, [
+    loadingStores,
+    search,
+    country,
+    status,
+    shopifySyncStatus,
+    dateFrom,
+    dateTo,
+    selectedStoreId,
+    toast
+  ]);
 
   useEffect(() => {
     fetchDashboard();
@@ -448,6 +462,45 @@ export default function AdminDashboardPage() {
             </div>
           </div>
 
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-[11px] font-semibold text-slate-600">Filtrar por período:</span>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700"
+                title="Data inicial"
+              />
+              <span className="text-slate-400 text-[11px]">até</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="h-7 rounded-md border border-slate-200 bg-white px-2 text-xs text-slate-700"
+                title="Data final"
+              />
+              {(dateFrom || dateTo) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDateFrom('');
+                    setDateTo('');
+                  }}
+                  className="h-7 px-2 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] text-slate-600 cursor-pointer"
+                >
+                  Limpar datas
+                </button>
+              )}
+            </div>
+
+            {(dateFrom || dateTo) && (
+              <span className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5">
+                {shipments.length} pedido(s) neste período — alterações só afetam este filtro
+              </span>
+            )}
+          </div>
+
           {selectedIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 text-white rounded-md px-3 py-2 text-xs">
               <span className="font-medium">{selectedIds.length} selecionada(s)</span>
@@ -567,7 +620,7 @@ export default function AdminDashboardPage() {
                               : 'Manual'}
                         </span>
                         <span>·</span>
-                        <span>{formatDateTimePt(s.createdAt).slice(0, 5)}</span>
+                        <span>{formatDateTimePt(s.orderCreatedAt || s.createdAt).slice(0, 10)}</span>
                       </div>
 
                       <div className="mt-1 flex flex-wrap items-center gap-1">
@@ -800,6 +853,8 @@ export default function AdminDashboardPage() {
         shopifyStoreId={selectedStoreId}
         storeLabel={scopeTitle}
         selectedIds={selectedIds}
+        initialDateFrom={dateFrom}
+        initialDateTo={dateTo}
       />
 
       <SmartBulkImportModal

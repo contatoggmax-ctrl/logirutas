@@ -15,9 +15,10 @@ import {
   EXPORT_COLUMNS,
   ExportColumnKey
 } from '@/lib/constants/exportColumns';
+import { dateBoundaryToUtcIso } from '@/lib/utils/dates';
 
 type MatchKey = 'EMAIL' | 'ORDER_ID' | 'SHOPIFY_ID' | 'CPF' | 'FULL_EXCEL' | 'CUSTOM';
-type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
+type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY' | 'ONLY_NEW_APPMAX';
 type TrackingFormat = 'CODE' | 'LINK' | 'CODE_AND_LINK';
 type SortBy =
   | 'NEWEST'
@@ -273,6 +274,8 @@ export async function POST(req: NextRequest) {
     const includeHeader: boolean = body.includeHeader !== false;
     const shopifyStoreId: string = body.shopifyStoreId ? String(body.shopifyStoreId).trim() : 'ALL';
     const days: string = body.days ? String(body.days) : 'ALL';
+    const dateFrom: string | null = body.dateFrom ? String(body.dateFrom).trim() : null;
+    const dateTo: string | null = body.dateTo ? String(body.dateTo).trim() : null;
     const selectedIds: string[] = Array.isArray(body.shipmentIds)
       ? body.shipmentIds.map((x: unknown) => String(x))
       : [];
@@ -288,12 +291,25 @@ export async function POST(req: NextRequest) {
       appendStoreFilterClauses(shopifyStoreId, clauses, args);
       if (scope === 'SYNCED_ONLY') {
         clauses.push("(s.shopify_sync_status = 'SYNCED' OR s.shopify_sync_status = 'MANUAL')");
+      } else if (scope === 'ONLY_NEW_APPMAX') {
+        clauses.push("(s.appmax_sync_status IS NULL OR s.appmax_sync_status != 'SYNCED')");
       }
-      if (days !== 'ALL') {
+      if (days === 'CUSTOM') {
+        const fromIso = dateBoundaryToUtcIso(dateFrom, false);
+        const toIso = dateBoundaryToUtcIso(dateTo, true);
+        if (fromIso) {
+          clauses.push('COALESCE(s.order_created_at, s.created_at) >= ?');
+          args.push(fromIso);
+        }
+        if (toIso) {
+          clauses.push('COALESCE(s.order_created_at, s.created_at) <= ?');
+          args.push(toIso);
+        }
+      } else if (days !== 'ALL') {
         const numDays = Number(days);
         if (Number.isFinite(numDays) && numDays > 0) {
           const minIso = new Date(Date.now() - numDays * 86400_000).toISOString();
-          clauses.push('s.created_at >= ?');
+          clauses.push('COALESCE(s.order_created_at, s.created_at) >= ?');
           args.push(minIso);
         }
       }

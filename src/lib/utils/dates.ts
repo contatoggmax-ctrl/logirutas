@@ -190,3 +190,52 @@ export function calculateEstimatedDelivery(
     estimatedMax: maxDate.toISOString()
   };
 }
+
+/**
+ * Parses Appmax / Shopify / pasted Brazilian-Argentine timestamps into UTC ISO strings.
+ * Examples handled:
+ *  - "2026-12-23T18:54:00.000000Z"
+ *  - "2026-12-23 18:54:00" (Appmax BRT UTC-3)
+ *  - "23/12/2026 18:54" or "23/12/2026, às 18:54" (BRT UTC-3)
+ */
+export function parseExternalOrderDateToIso(raw: unknown): string | null {
+  if (!raw) return null;
+  const s = String(raw).trim();
+  if (!s) return null;
+
+  // DD/MM/YYYY [às] HH:mm[:ss]
+  const brMatch = s.match(
+    /^(\d{2})\/(\d{2})\/(\d{4})(?:[,\s]+(?:às\s+)?(\d{2}):(\d{2})(?::(\d{2}))?)?/i
+  );
+  if (brMatch) {
+    const [, dd, mm, yyyy, hh = '12', min = '00', sec = '00'] = brMatch;
+    const d = new Date(`${yyyy}-${mm}-${dd}T${hh}:${min}:${sec}-03:00`);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+
+  // YYYY-MM-DD HH:mm[:ss] without timezone -> Appmax BRT (-03:00)
+  const sqlMatch = s.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2}(?::\d{2})?)$/);
+  if (sqlMatch) {
+    const timeStr = sqlMatch[2].length === 5 ? `${sqlMatch[2]}:00` : sqlMatch[2];
+    const d = new Date(`${sqlMatch[1]}T${timeStr}-03:00`);
+    if (!Number.isNaN(d.getTime())) return d.toISOString();
+  }
+
+  const parsed = new Date(s);
+  if (!Number.isNaN(parsed.getTime())) {
+    return parsed.toISOString();
+  }
+  return null;
+}
+
+/**
+ * Converts a YYYY-MM-DD date picker string into start-of-day or end-of-day UTC ISO in UTC-3 (BRT/ART).
+ */
+export function dateBoundaryToUtcIso(ymd?: string | null, endOfDay = false): string | null {
+  if (!ymd) return null;
+  const clean = ymd.trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(clean)) return null;
+  const suffix = endOfDay ? 'T23:59:59.999-03:00' : 'T00:00:00.000-03:00';
+  const d = new Date(`${clean}${suffix}`);
+  return Number.isNaN(d.getTime()) ? null : d.toISOString();
+}

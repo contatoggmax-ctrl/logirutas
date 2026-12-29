@@ -18,7 +18,8 @@ import {
   ChevronRight,
   AlertCircle,
   FileSpreadsheet,
-  Settings2
+  Settings2,
+  Calendar
 } from 'lucide-react';
 import {
   AppmaxAccount,
@@ -119,10 +120,14 @@ export default function AdminAppmaxPage() {
   const [batchSortBy, setBatchSortBy] = useState<
     'ORIGINAL' | 'ID_DESC' | 'ID_ASC' | 'EMAIL_ASC' | 'NAME_ASC'
   >('ORIGINAL');
+  const [batchCsvScope, setBatchCsvScope] = useState<'ALL_LINES' | 'ONLY_NEW'>('ALL_LINES');
 
   // Batch Input & Preview
   const [rawIdsInput, setRawIdsInput] = useState<string>('');
   const [existingPanelMap, setExistingPanelMap] = useState<Record<string, ExistingPanelEntry>>({});
+  const [preExistingBeforeBatchMap, setPreExistingBeforeBatchMap] = useState<
+    Record<string, ExistingPanelEntry>
+  >({});
   const [checkingDuplicates, setCheckingDuplicates] = useState<boolean>(false);
   const [csvFastBusy, setCsvFastBusy] = useState<boolean>(false);
   const [batchRows, setBatchRows] = useState<BatchOrderRow[]>([]);
@@ -134,14 +139,18 @@ export default function AdminAppmaxPage() {
     label: string;
   } | null>(null);
 
-  // Table Filters & Selection
+  // Table Filters & Selection (including Date Range: Do dia X até dia X)
   const [search, setSearch] = useState('');
   const [appmaxSyncFilter, setAppmaxSyncFilter] = useState<'ALL' | 'SYNCED' | 'PENDING'>('ALL');
   const [statusFilter, setStatusFilter] = useState('ALL');
+  const [dateFrom, setDateFrom] = useState<string>('');
+  const [dateTo, setDateTo] = useState<string>('');
+  const [syncingRealDates, setSyncingRealDates] = useState<boolean>(false);
   const [selectedShipmentIds, setSelectedShipmentIds] = useState<string[]>([]);
   const [busyShipmentId, setBusyShipmentId] = useState<string | null>(null);
   const [bulkTableBusy, setBulkTableBusy] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [exportModalOnlyNew, setExportModalOnlyNew] = useState(false);
   const [bulkOpenSignal, setBulkOpenSignal] = useState(0);
 
   // Credential Form State
@@ -193,6 +202,12 @@ export default function AdminAppmaxPage() {
       if (statusFilter !== 'ALL') {
         params.set('status', statusFilter);
       }
+      if (dateFrom) {
+        params.set('dateFrom', dateFrom);
+      }
+      if (dateTo) {
+        params.set('dateTo', dateTo);
+      }
       if (search.trim()) {
         params.set('search', search.trim());
       }
@@ -205,7 +220,11 @@ export default function AdminAppmaxPage() {
     } finally {
       setLoadingShipments(false);
     }
-  }, [selectedAccountId, appmaxSyncFilter, statusFilter, search]);
+  }, [selectedAccountId, appmaxSyncFilter, statusFilter, dateFrom, dateTo, search]);
+
+  useEffect(() => {
+    setSelectedShipmentIds([]);
+  }, [dateFrom, dateTo, appmaxSyncFilter, statusFilter]);
 
   useEffect(() => {
     loadAccountsAndCatalog();
@@ -247,6 +266,7 @@ export default function AdminAppmaxPage() {
   useEffect(() => {
     if (parsedInputIds.length === 0) {
       setExistingPanelMap({});
+      setPreExistingBeforeBatchMap({});
       return;
     }
     let cancelled = false;
@@ -263,7 +283,9 @@ export default function AdminAppmaxPage() {
         });
         const data = await res.json();
         if (!cancelled && res.ok && data.ok) {
-          setExistingPanelMap(data.existingInPanel || {});
+          const inPanel = data.existingInPanel || {};
+          setExistingPanelMap(inPanel);
+          setPreExistingBeforeBatchMap(inPanel);
         }
       } catch {
         // ignore transient network failure
@@ -275,6 +297,7 @@ export default function AdminAppmaxPage() {
       cancelled = true;
       clearTimeout(timer);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [parsedInputIds]);
 
   const alreadyInPanelIds = useMemo(
@@ -284,6 +307,11 @@ export default function AdminAppmaxPage() {
   const newIdsToProcess = useMemo(
     () => parsedInputIds.filter((id) => !existingPanelMap[id]),
     [parsedInputIds, existingPanelMap]
+  );
+  // Lines from the uploaded CSV that are NEW (not previously processed in panel or synced to Appmax before this batch)
+  const onlyNewOrderLines = useMemo(
+    () => allInputOrderLines.filter((oid) => !preExistingBeforeBatchMap[oid]),
+    [allInputOrderLines, preExistingBeforeBatchMap]
   );
 
   const accountLabelMap = useMemo(
@@ -400,21 +428,33 @@ export default function AdminAppmaxPage() {
     return valid.length;
   };
 
-  // Option 1: Instant CSV-Only Download (preserves 100% of original CSV lines, including duplicate lines, without adding shipments to the panel!)
-  const handleDownloadCsvOnlyWithoutPanel = async () => {
+  // Option 1: Instant CSV-Only Download (without adding shipments to the panel!)
+  const handleDownloadCsvOnlyWithoutPanel = async (forceOnlyNew?: boolean) => {
     if (allInputOrderLines.length === 0) {
       toast('Cole os IDs ou suba o CSV da Appmax primeiro.', 'error');
       return;
     }
 
+    const useOnlyNew = forceOnlyNew ?? batchCsvScope === 'ONLY_NEW';
+    const targetLines = useOnlyNew ? onlyNewOrderLines : allInputOrderLines;
+
+    if (targetLines.length === 0) {
+      toast(
+        'Nenhum pedido novo neste arquivo — todos já foram processados ou enviados para a Appmax anteriormente!',
+        'info'
+      );
+      return;
+    }
+
     setCsvFastBusy(true);
     try {
+      const targetUniqueIds = Array.from(new Set(targetLines));
       const res = await fetch('/api/admin/appmax/csv-fast', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           action: 'GENERATE_CSV_ONLY',
-          orderIds: parsedInputIds,
+          orderIds: targetUniqueIds,
           countryCode: presetCountry
         })
       });
@@ -434,8 +474,7 @@ export default function AdminAppmaxPage() {
         }
       > = data.codeMap || {};
 
-      // Preserve 100% of original lines from the Appmax CSV (including repeated order IDs!)
-      const items = allInputOrderLines.map((oid, idx) => {
+      const items = targetLines.map((oid, idx) => {
         const entry = codeMap[oid];
         return {
           idx,
@@ -447,10 +486,13 @@ export default function AdminAppmaxPage() {
         };
       });
 
-      const count = triggerCsvFileDownload(items, 'appmax_apenas_csv');
+      const prefix = useOnlyNew ? 'appmax_apenas_novos' : 'appmax_apenas_csv';
+      const count = triggerCsvFileDownload(items, prefix);
       if (count > 0) {
         toast(
-          `CSV baixado com todas as ${count} linha(s) (sem adicionar pedidos ao painel)!`,
+          useOnlyNew
+            ? `CSV baixado APENAS com os ${count} pedido(s) novos (excluindo já processados/enviados)!`
+            : `CSV baixado com todas as ${count} linha(s) (sem adicionar pedidos ao painel)!`,
           'success'
         );
       }
@@ -607,11 +649,13 @@ export default function AdminAppmaxPage() {
     }
   };
 
-  const handleDownloadProcessedBatchCsv = async () => {
+  const handleDownloadProcessedBatchCsv = async (forceOnlyNew?: boolean) => {
     if (allInputOrderLines.length === 0 && batchRows.length === 0) {
       toast('Cole os IDs ou suba o CSV da Appmax primeiro.', 'error');
       return;
     }
+
+    const useOnlyNew = forceOnlyNew ?? batchCsvScope === 'ONLY_NEW';
 
     // Build lookup map starting with orders already in the panel
     const mergedByOrderId = new Map<
@@ -665,9 +709,19 @@ export default function AdminAppmaxPage() {
       }
     }
 
-    // Output 100% of original CSV lines (including duplicate lines sent by Appmax AND previously processed orders!)
-    const sourceOrderLines =
+    const baseSourceLines =
       allInputOrderLines.length > 0 ? allInputOrderLines : batchRows.map((r) => r.orderId);
+    const sourceOrderLines = useOnlyNew
+      ? baseSourceLines.filter((oid) => !preExistingBeforeBatchMap[oid])
+      : baseSourceLines;
+
+    if (sourceOrderLines.length === 0) {
+      toast(
+        'Nenhum pedido novo para baixar (todos os pedidos deste arquivo já haviam sido processados/enviados antes)!',
+        'info'
+      );
+      return;
+    }
 
     const items = sourceOrderLines.map((oid, idx) => {
       const found = mergedByOrderId.get(oid);
@@ -681,12 +735,67 @@ export default function AdminAppmaxPage() {
       };
     });
 
-    const count = triggerCsvFileDownload(items, 'appmax_rastreios');
+    const prefix = useOnlyNew ? 'appmax_rastreios_novos' : 'appmax_rastreios';
+    const count = triggerCsvFileDownload(items, prefix);
     if (count > 0) {
       toast(
-        `CSV completo baixado com todas as ${count} linha(s) (incluindo linhas repetidas exigidas pela Appmax)!`,
+        useOnlyNew
+          ? `CSV baixado APENAS com os ${count} pedido(s) novos (sem já processados/enviados)!`
+          : `CSV completo baixado com todas as ${count} linha(s) (incluindo linhas repetidas exigidas pela Appmax)!`,
         'success'
       );
+    }
+  };
+
+  const applyQuickDateRange = (preset: 'TODAY' | 'YESTERDAY' | 'LAST_7' | 'CLEAR') => {
+    if (preset === 'CLEAR') {
+      setDateFrom('');
+      setDateTo('');
+      return;
+    }
+    const fmt = (d: Date) => {
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yyyy}-${mm}-${dd}`;
+    };
+    const now = new Date();
+    if (preset === 'TODAY') {
+      const t = fmt(now);
+      setDateFrom(t);
+      setDateTo(t);
+    } else if (preset === 'YESTERDAY') {
+      const y = new Date(now.getTime() - 86400_000);
+      const ys = fmt(y);
+      setDateFrom(ys);
+      setDateTo(ys);
+    } else if (preset === 'LAST_7') {
+      const s = new Date(now.getTime() - 6 * 86400_000);
+      setDateFrom(fmt(s));
+      setDateTo(fmt(now));
+    }
+  };
+
+  const handleSyncRealOrderDates = async () => {
+    setSyncingRealDates(true);
+    try {
+      const res = await fetch('/api/admin/appmax/sync-dates', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.error || 'Erro ao buscar datas reais na Appmax.', 'error');
+        return;
+      }
+      if (data.updatedCount > 0) {
+        toast(
+          `${data.updatedCount} pedido(s) atualizados com a data real da compra na Appmax!`,
+          'success'
+        );
+        await loadAppmaxShipments();
+      } else {
+        toast('Todas as guias conectadas já estão com a data real sincronizada!', 'info');
+      }
+    } finally {
+      setSyncingRealDates(false);
     }
   };
 
@@ -940,10 +1049,25 @@ export default function AdminAppmaxPage() {
 
           <button
             type="button"
-            onClick={() => setShowExportModal(true)}
-            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 text-xs font-medium cursor-pointer"
+            onClick={() => {
+              setExportModalOnlyNew(true);
+              setShowExportModal(true);
+            }}
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3 text-xs font-semibold cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+            Baixar CSV Só Novos
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setExportModalOnlyNew(false);
+              setShowExportModal(true);
+            }}
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 text-xs font-medium cursor-pointer"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5 text-slate-600" />
             Exportar CSV
           </button>
 
@@ -1375,9 +1499,29 @@ export default function AdminAppmaxPage() {
           </div>
         )}
 
-        {/* CSV Format, Order & Code-vs-Link Controls + Action Buttons */}
+        {/* CSV Format, Order, Scope (All vs Only New) & Code-vs-Link Controls + Action Buttons */}
         <div className="pt-3 border-t border-slate-100 space-y-3">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Quais Pedidos Incluir no CSV
+              </label>
+              <select
+                value={batchCsvScope}
+                onChange={(e) =>
+                  setBatchCsvScope(e.target.value as 'ALL_LINES' | 'ONLY_NEW')
+                }
+                className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
+              >
+                <option value="ALL_LINES">
+                  Todos do CSV enviado ({allInputOrderLines.length} linhas)
+                </option>
+                <option value="ONLY_NEW">
+                  Apenas Pedidos NOVOS — sem já processados/enviados ({onlyNewOrderLines.length})
+                </option>
+              </select>
+            </div>
+
             <div>
               <label className="block text-[11px] font-medium text-slate-600 mb-1">
                 1ª Coluna do CSV (Identificar por)
@@ -1446,24 +1590,41 @@ export default function AdminAppmaxPage() {
               <button
                 type="button"
                 disabled={batchBusy || csvFastBusy || allInputOrderLines.length === 0}
-                onClick={handleDownloadCsvOnlyWithoutPanel}
-                title="Preenche todas as linhas do CSV (inclusive repetidas) e baixa na hora sem adicionar pedidos ao painel"
-                className="h-9 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                onClick={() => handleDownloadCsvOnlyWithoutPanel()}
+                title="Preenche o CSV e baixa na hora sem adicionar pedidos ao painel"
+                className="h-9 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
                 {csvFastBusy
                   ? 'Gerando CSV...'
-                  : `Apenas Baixar Arquivo CSV (${allInputOrderLines.length || 0} linhas)`}
+                  : batchCsvScope === 'ONLY_NEW'
+                    ? `Apenas Baixar CSV — Só Novos (${onlyNewOrderLines.length})`
+                    : `Apenas Baixar Arquivo CSV (${allInputOrderLines.length || 0} linhas)`}
               </button>
+
+              {batchCsvScope !== 'ONLY_NEW' &&
+                allInputOrderLines.length > 0 &&
+                onlyNewOrderLines.length < allInputOrderLines.length && (
+                  <button
+                    type="button"
+                    disabled={batchBusy || csvFastBusy || onlyNewOrderLines.length === 0}
+                    onClick={() => handleDownloadCsvOnlyWithoutPanel(true)}
+                    title="Baixa o CSV somente com os pedidos novos, ignorando os já processados ou enviados para a Appmax"
+                    className="h-9 inline-flex items-center gap-1.5 rounded-md border border-slate-900 bg-white hover:bg-slate-50 text-slate-900 px-3 text-xs font-semibold cursor-pointer disabled:opacity-40"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-600" />
+                    Baixar Só Novos ({onlyNewOrderLines.length})
+                  </button>
+                )}
 
               <button
                 type="button"
                 disabled={batchBusy || csvFastBusy || newIdsToProcess.length === 0}
                 onClick={() => runBatchOperation(true)}
-                className="h-9 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                className="h-9 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3 text-xs font-semibold cursor-pointer disabled:opacity-50"
               >
                 <DownloadCloud className="w-3.5 h-3.5" />
-                Consultar Prévia Novos ({newIdsToProcess.length})
+                Prévia Novos ({newIdsToProcess.length})
               </button>
 
               <button
@@ -1482,15 +1643,33 @@ export default function AdminAppmaxPage() {
             </div>
 
             {allInputOrderLines.length > 0 && (
-              <button
-                type="button"
-                disabled={batchBusy || csvFastBusy}
-                onClick={handleDownloadProcessedBatchCsv}
-                className="h-9 inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-                Processar Novos ({newIdsToProcess.length}) + Baixar CSV ({allInputOrderLines.length} linhas)
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {batchCsvScope !== 'ONLY_NEW' &&
+                  onlyNewOrderLines.length > 0 &&
+                  onlyNewOrderLines.length < allInputOrderLines.length && (
+                    <button
+                      type="button"
+                      disabled={batchBusy || csvFastBusy}
+                      onClick={() => handleDownloadProcessedBatchCsv(true)}
+                      className="h-9 inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-white hover:bg-emerald-50 text-emerald-900 px-3 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                      Processar + Baixar Só Novos ({onlyNewOrderLines.length})
+                    </button>
+                  )}
+
+                <button
+                  type="button"
+                  disabled={batchBusy || csvFastBusy}
+                  onClick={() => handleDownloadProcessedBatchCsv()}
+                  className="h-9 inline-flex items-center gap-1.5 rounded-md border border-emerald-700 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  {batchCsvScope === 'ONLY_NEW'
+                    ? `Processar + Baixar Só Novos (${onlyNewOrderLines.length})`
+                    : `Processar Novos (${newIdsToProcess.length}) + Baixar CSV (${allInputOrderLines.length})`}
+                </button>
+              </div>
             )}
           </div>
         </div>
@@ -1608,47 +1787,160 @@ export default function AdminAppmaxPage() {
 
       {/* Zero-Scroll Appmax Guides Table */}
       <div className="bg-white border border-slate-200 rounded-lg shadow-2xs">
-        <div className="p-3 border-b border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-          <span className="text-xs font-semibold text-slate-900">
-            Guias Vinculadas à Appmax ({shipments.length})
-          </span>
+        <div className="p-3 border-b border-slate-200 bg-slate-50/50 space-y-2.5">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <span className="text-xs font-semibold text-slate-900">
+              Guias Vinculadas à Appmax ({shipments.length})
+            </span>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Buscar #ID, guia ou cliente..."
+                  className="h-8 pl-8 pr-3 rounded-md border border-slate-200 bg-white text-xs w-52"
+                />
+              </div>
+
+              <select
+                value={appmaxSyncFilter}
+                onChange={(e) =>
+                  setAppmaxSyncFilter(e.target.value as 'ALL' | 'SYNCED' | 'PENDING')
+                }
+                className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs"
+              >
+                <option value="ALL">Appmax: Todos</option>
+                <option value="SYNCED">✓ Liberados</option>
+                <option value="PENDING">Pendentes (Novos / Não enviados)</option>
+              </select>
+
+              <select
+                value={statusFilter}
+                onChange={(e) => setStatusFilter(e.target.value)}
+                className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs"
+              >
+                <option value="ALL">Status: Todos</option>
+                {ALL_STATUSES.map((st) => (
+                  <option key={st.code} value={st.code}>
+                    {st.shortPt}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {/* Date Range Filter: Do dia X até dia X */}
+          <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 mr-1">
+                <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                Período do pedido:
+              </span>
+
               <input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar #ID, guia ou cliente..."
-                className="h-8 pl-8 pr-3 rounded-md border border-slate-200 bg-white text-xs w-52"
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                title="Do dia (Data Inicial)"
+                className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800"
               />
+              <span className="text-[11px] text-slate-500">até</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                title="Até o dia (Data Final)"
+                className="h-7 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800"
+              />
+
+              <button
+                type="button"
+                onClick={() => applyQuickDateRange('TODAY')}
+                className="h-7 px-2 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 cursor-pointer"
+              >
+                Hoje
+              </button>
+              <button
+                type="button"
+                onClick={() => applyQuickDateRange('YESTERDAY')}
+                className="h-7 px-2 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 cursor-pointer"
+              >
+                Ontem
+              </button>
+              <button
+                type="button"
+                onClick={() => applyQuickDateRange('LAST_7')}
+                className="h-7 px-2 rounded border border-slate-200 bg-white hover:bg-slate-100 text-[11px] font-medium text-slate-700 cursor-pointer"
+              >
+                7 dias
+              </button>
+              {(dateFrom || dateTo) && (
+                <button
+                  type="button"
+                  onClick={() => applyQuickDateRange('CLEAR')}
+                  className="h-7 px-2 rounded border border-rose-200 bg-rose-50 hover:bg-rose-100 text-[11px] font-semibold text-rose-700 cursor-pointer"
+                >
+                  Limpar datas
+                </button>
+              )}
             </div>
 
-            <select
-              value={appmaxSyncFilter}
-              onChange={(e) =>
-                setAppmaxSyncFilter(e.target.value as 'ALL' | 'SYNCED' | 'PENDING')
-              }
-              className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs"
-            >
-              <option value="ALL">Appmax: Todos</option>
-              <option value="SYNCED">✓ Liberados</option>
-              <option value="PENDING">Pendentes</option>
-            </select>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {accounts.length > 0 && (
+                <button
+                  type="button"
+                  disabled={syncingRealDates}
+                  onClick={handleSyncRealOrderDates}
+                  title="Busca na API da Appmax a data real em que cada compra foi feita"
+                  className="h-7 inline-flex items-center gap-1 rounded border border-slate-300 bg-white hover:bg-slate-50 px-2.5 text-[11px] font-medium text-slate-700 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingRealDates ? 'animate-spin' : ''}`} />
+                  {syncingRealDates ? 'Buscando datas...' : 'Sincronizar datas reais'}
+                </button>
+              )}
 
-            <select
-              value={statusFilter}
-              onChange={(e) => setStatusFilter(e.target.value)}
-              className="h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs"
-            >
-              <option value="ALL">Status: Todos</option>
-              {ALL_STATUSES.map((st) => (
-                <option key={st.code} value={st.code}>
-                  {st.shortPt}
-                </option>
-              ))}
-            </select>
+              {(dateFrom || dateTo) && shipments.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedShipmentIds(shipments.map((s) => s.id));
+                      setBulkOpenSignal((n) => n + 1);
+                      document
+                        .getElementById('appmax-bulk-editor')
+                        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                    }}
+                    className="h-7 px-2.5 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    Editar só este período ({shipments.length})
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setExportModalOnlyNew(false);
+                      setShowExportModal(true);
+                    }}
+                    className="h-7 px-2.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-semibold cursor-pointer"
+                  >
+                    CSV deste período ({shipments.length})
+                  </button>
+                </>
+              )}
+            </div>
           </div>
+
+          {(dateFrom || dateTo) && (
+            <div className="rounded border border-emerald-200 bg-emerald-50/80 px-3 py-1.5 text-[11px] text-emerald-950 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                <strong>Filtro de datas ativo:</strong> exibindo apenas os{' '}
+                <strong>{shipments.length}</strong> pedido(s) feitos neste período. Qualquer edição
+                em massa afeta somente esta lista, sem mexer nos pedidos recentes fora dessas datas.
+              </span>
+            </div>
+          )}
         </div>
 
         {selectedShipmentIds.length > 0 && (
@@ -1771,7 +2063,8 @@ export default function AdminAppmaxPage() {
                         </div>
 
                         <p className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">
-                          #{s.gatewayOrderId || '—'}
+                          #{s.gatewayOrderId || '—'} ·{' '}
+                          {formatDateTimePt(s.orderCreatedAt || s.createdAt)}
                           {storeName ? ` · ${storeName}` : ''}
                         </p>
 
@@ -1914,10 +2207,16 @@ export default function AdminAppmaxPage() {
       {showExportModal && (
         <AppmaxCsvExportModal
           open={showExportModal}
-          onClose={() => setShowExportModal(false)}
+          onClose={() => {
+            setShowExportModal(false);
+            setExportModalOnlyNew(false);
+          }}
           shopifyStoreId="ALL"
           storeLabel="Geral — Todas as Lojas"
           selectedIds={selectedShipmentIds}
+          initialDateFrom={dateFrom}
+          initialDateTo={dateTo}
+          initialOnlyNew={exportModalOnlyNew}
         />
       )}
     </div>
