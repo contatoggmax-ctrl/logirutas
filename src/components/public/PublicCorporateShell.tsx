@@ -47,6 +47,28 @@ export function usePublicCorporate() {
   return useContext(PublicCorporateContext);
 }
 
+const OFFICIAL_INSTAGRAM_URL =
+  'https://www.instagram.com/logirutas?lqvp=NTVxM2lxdzU2czJi&utm_source=qr';
+
+function InstagramGlyph({ className = 'w-3.5 h-3.5' }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.9"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden="true"
+      className={className}
+    >
+      <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
+      <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
+      <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
+    </svg>
+  );
+}
+
 const SECTION_ICONS: Record<CorporateSectionId, React.ComponentType<{ className?: string }>> = {
   'quienes-somos': Building2,
   'cobertura-paises': Globe2,
@@ -255,7 +277,18 @@ export function PublicCorporateShell({
                 </span>
               </div>
 
-              <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-mono text-slate-400">
+              <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono text-slate-400">
+                <a
+                  href={OFFICIAL_INSTAGRAM_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  aria-label="Instagram oficial de LogiRutas"
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border border-slate-700 bg-slate-800/70 hover:bg-slate-800 hover:border-slate-500 text-[11px] font-sans font-medium text-slate-200 hover:text-white transition-colors"
+                >
+                  <InstagramGlyph className="w-3.5 h-3.5 text-slate-300" />
+                  <span>@logirutas</span>
+                </a>
+
                 {PUBLIC_COUNTRY_ORDER.map((code) => {
                   const c = COUNTRY_OPERATIONS_ES[code];
                   const active = selectedCountry === code;
@@ -470,8 +503,21 @@ export function PublicCorporateShell({
                 </div>
               </div>
 
-              {/* Drawer Footer Seal — Trust & Security, Zero Contact */}
-              <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 shrink-0 space-y-1">
+              {/* Drawer Footer Seal — Trust, Security & Official Instagram */}
+              <div className="px-4 py-3 bg-slate-50 border-t border-slate-200 shrink-0 space-y-2">
+                <a
+                  href={OFFICIAL_INSTAGRAM_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="w-full px-3 py-2 rounded-md border border-slate-200 bg-white hover:border-[#0F172A] flex items-center justify-between gap-2 text-xs font-semibold text-slate-800 hover:text-[#0F172A] transition-colors"
+                >
+                  <span className="inline-flex items-center gap-2">
+                    <InstagramGlyph className="w-4 h-4 text-[#0F172A]" />
+                    <span>Instagram Oficial · @logirutas</span>
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-slate-400" />
+                </a>
+
                 <div className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-800">
                   <ShieldCheck className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
                   <span>Trazabilidad Verificada SSL / TLS</span>
