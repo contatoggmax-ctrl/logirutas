@@ -3,9 +3,9 @@ import './globals.css';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 
 export const metadata: Metadata = {
-  title: 'Seguimiento Oficial de Envíos | Portal Logístico LATAM',
+  title: 'LogiRutas — Rastreo y Transporte | Portal Oficial de Seguimiento',
   description:
-    'Consulta el estado y ubicación de tu pedido en tiempo real en México, Chile, Colombia y Argentina.'
+    'Sistema oficial de trazabilidad postal, clasificación logística y seguimiento de envíos de última milla en Argentina, Chile, Colombia y México.'
 };
 
 export default function RootLayout({
@@ -15,7 +15,19 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="es">
-      <body className="min-h-screen font-sans">
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link
+          rel="preconnect"
+          href="https://fonts.gstatic.com"
+          crossOrigin="anonymous"
+        />
+        <link
+          href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap"
+          rel="stylesheet"
+        />
+      </head>
+      <body className="min-h-screen font-sans bg-[#F4F5F7] text-[#0C1726] antialiased">
         <ToastProvider>{children}</ToastProvider>
       </body>
     </html>

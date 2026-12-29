@@ -1,6 +1,7 @@
 import React from 'react';
 import { processDueScheduledEvents } from '@/lib/automation/engine';
-import { getPortalSettings, getShipmentByTrackingCode } from '@/lib/db/queries';
+import { getPortalSettings } from '@/lib/db/queries';
+import { resolvePublicShipmentForTrackingCode } from '@/lib/appmax/sync';
 import { maskCustomerName, maskEmail, maskStreetAddress } from '@/lib/utils/privacy';
 import { CountryCode, PublicTrackingData } from '@/lib/types';
 import { TrackingResultClient } from '@/components/public/TrackingResultClient';
@@ -27,7 +28,7 @@ export default async function TrackCodePage({
   await processDueScheduledEvents();
 
   const [shipment, settings] = await Promise.all([
-    getShipmentByTrackingCode(cleanCode),
+    resolvePublicShipmentForTrackingCode(cleanCode),
     getPortalSettings()
   ]);
 
@@ -36,26 +37,33 @@ export default async function TrackCodePage({
     return (
       <PublicCorporateShell
         brandName={settings.brandName || 'LogiRutas'}
-        primaryColor={settings.primaryColor || '#0f172a'}
+        primaryColor={settings.primaryColor || '#0C1726'}
         logoUrl={settings.logoUrl}
         initialCountry={guessedCountry}
         showNewSearchLink={true}
       >
-        <main className="flex-1 flex items-center justify-center px-4 py-12">
-          <div className="max-w-lg w-full bg-white rounded-lg border border-slate-200 shadow-[0_2px_8px_rgba(15,23,42,0.04)] p-6 sm:p-7 space-y-4">
-            <div className="space-y-1.5">
-              <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-rose-600">
-                Guía no localizada
-              </p>
-              <h1 className="text-lg font-semibold text-slate-900">
-                Sin registros operativos para <span className="font-mono">{cleanCode}</span>
-              </h1>
-              <p className="text-xs text-slate-500 leading-relaxed">
-                Verifique que el número de guía esté escrito sin espacios ni guiones. Si su orden fue despachada recientemente, la admisión óptica en planta puede demorar algunos minutos en reflejarse en línea.
-              </p>
-            </div>
+        <main className="flex-1 py-12">
+          <div className="max-w-[1080px] mx-auto px-5 sm:px-8">
+            <div className="max-w-xl mx-auto bg-white rounded-md border border-slate-200/95 shadow-carrier p-6 sm:p-8 space-y-5">
+              <div className="space-y-1.5">
+                <p className="text-[10px] font-semibold uppercase tracking-[0.08em] text-rose-700">
+                  Consulta de Trazabilidad · Sin Coincidencia
+                </p>
+                <h1 className="text-lg sm:text-xl font-bold text-[#0C1726]">
+                  No se localizaron registros para la guía{' '}
+                  <span className="font-mono">{cleanCode}</span>
+                </h1>
+                <p className="text-xs sm:text-[13px] text-slate-600 leading-relaxed">
+                  Verifique que el código alfanumérico sea exacto y no contenga espacios ni guiones. Si el comercio remitente emitió el despacho recientemente, la lectura óptica en planta central puede tardar algunos minutos en impactar en el sistema.
+                </p>
+              </div>
 
-            <PublicSearchForm initialCode={cleanCode} primaryColor={settings.primaryColor} />
+              <PublicSearchForm
+                initialCode={cleanCode}
+                primaryColor={settings.primaryColor}
+                countryOverride={guessedCountry}
+              />
+            </div>
           </div>
         </main>
       </PublicCorporateShell>
@@ -82,7 +90,7 @@ export default async function TrackCodePage({
     trackingCode: shipment.trackingCode,
     countryCode: shipment.countryCode,
     currentStatus: shipment.currentStatus,
-    createdAt: shipment.createdAt,
+    createdAt: shipment.orderCreatedAt || shipment.createdAt,
     deliveredAt: shipment.deliveredAt,
     estimatedMin: shipment.estimatedMin,
     estimatedMax: shipment.estimatedMax,

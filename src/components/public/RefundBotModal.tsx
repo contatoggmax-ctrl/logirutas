@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   X,
-  Bot,
   Package,
   ShieldCheck,
   Clock,
@@ -15,6 +14,7 @@ import {
 import { PublicTrackingData, RefundStatus } from '@/lib/types';
 import { COUNTRIES } from '@/lib/constants/countries';
 import { COUNTRY_REFUND_CONFIGS, RefundFormField } from '@/lib/constants/refund-forms';
+import { CountryFlagSvg } from '@/components/ui/CountryFlagSvg';
 
 type BotStage =
   | 'TYPING_INTRO'
@@ -203,30 +203,33 @@ export function RefundBotModal({
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Asistente Automatizado de Reembolsos"
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-slate-950/50 backdrop-blur-[1px] p-0 sm:p-4"
+      aria-label="Protocolo Oficial de Garantías y Reembolsos"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center bg-[#0C1726]/60 backdrop-blur-sm p-0 sm:p-4"
     >
-      <div className="w-full sm:max-w-xl bg-white sm:rounded-lg rounded-t-xl border border-slate-200 shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
-        {/* Bot Header */}
-        <div className="px-4 py-3 bg-slate-900 text-white flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2.5">
-            <div className="w-7 h-7 rounded bg-white/10 flex items-center justify-center">
-              <Bot className="w-4 h-4 text-white" />
+      <div className="w-full sm:max-w-xl bg-white sm:rounded-md rounded-t-lg border border-slate-200 shadow-2xl flex flex-col max-h-[92vh] overflow-hidden">
+        {/* Corporate Audit Header */}
+        <div className="px-5 py-3.5 bg-[#0C1726] text-white flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded bg-white/10 border border-white/15 flex items-center justify-center shrink-0">
+              <ShieldCheck className="w-4 h-4 text-white" />
             </div>
             <div>
               <h3 className="text-xs sm:text-sm font-semibold leading-tight">
-                Asistente Automatizado de Reembolsos
+                Protocolo Oficial de Garantías y Reembolsos
               </h3>
-              <p className="text-[11px] text-slate-300 leading-tight">
-                {data.portal.brandName} · Unidad {country.nameEs} ({country.code})
+              <p className="text-[11px] text-slate-300 leading-tight flex items-center gap-1.5 mt-0.5">
+                <CountryFlagSvg code={country.code} className="w-3.5 h-2.5" />
+                <span>
+                  {data.portal.brandName} · Unidad {country.nameEs} ({country.code})
+                </span>
               </p>
             </div>
           </div>
 
           <button
             onClick={onClose}
-            className="p-1 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
-            aria-label="Cerrar asistente"
+            className="p-1.5 rounded text-slate-300 hover:text-white hover:bg-white/10 transition-colors cursor-pointer"
+            aria-label="Cerrar protocolo"
           >
             <X className="w-4 h-4" />
           </button>

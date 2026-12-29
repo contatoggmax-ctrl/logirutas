@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { processDueScheduledEvents } from '@/lib/automation/engine';
-import { getPortalSettings, getShipmentByTrackingCode } from '@/lib/db/queries';
+import { getPortalSettings } from '@/lib/db/queries';
+import { resolvePublicShipmentForTrackingCode } from '@/lib/appmax/sync';
 import { maskCustomerName, maskEmail, maskStreetAddress } from '@/lib/utils/privacy';
 import { PublicTrackingData } from '@/lib/types';
 
@@ -18,7 +19,7 @@ export async function GET(
     // Evaluate due scheduled hybrid events first (Serverless-friendly lazy evaluation)
     await processDueScheduledEvents();
 
-    const shipment = await getShipmentByTrackingCode(cleanCode);
+    const shipment = await resolvePublicShipmentForTrackingCode(cleanCode);
     const settings = await getPortalSettings();
 
     if (!shipment) {

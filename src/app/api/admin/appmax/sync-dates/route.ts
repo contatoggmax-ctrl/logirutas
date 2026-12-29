@@ -3,6 +3,7 @@ import { getDb } from '@/lib/db';
 import { listAppmaxAccounts } from '@/lib/db/queries';
 import { fetchAppmaxOrderById } from '@/lib/appmax/client';
 import { extractAppmaxOrderCreatedIso } from '@/lib/appmax/sync';
+import { ensureShipmentHasActiveMovement } from '@/lib/automation/engine';
 import { AppmaxAccount } from '@/lib/types';
 
 async function resolveOrderDateAcrossAccounts(
@@ -112,7 +113,10 @@ export async function POST(req: NextRequest) {
                   WHERE id = ?`,
             args: [found.dateIso, found.accountId, shipId]
           });
+          await ensureShipmentHasActiveMovement(shipId).catch(() => {});
           updatedCount++;
+        } else {
+          await ensureShipmentHasActiveMovement(shipId).catch(() => {});
         }
       }
     });

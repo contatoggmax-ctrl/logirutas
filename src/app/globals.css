@@ -3,26 +3,33 @@
 @tailwind utilities;
 
 @layer base {
+  html {
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
   body {
-    @apply bg-slate-50 text-slate-900 antialiased selection:bg-blue-600 selection:text-white;
+    @apply bg-[#F4F5F7] text-[#0C1726] antialiased selection:bg-[#0C1726] selection:text-white;
   }
 }
 
 @keyframes pulseRing {
   0% {
     transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0.5);
+    box-shadow: 0 0 0 0 rgba(12, 23, 38, 0.35);
   }
   70% {
     transform: scale(1);
-    box-shadow: 0 0 0 10px rgba(37, 99, 235, 0);
+    box-shadow: 0 0 0 8px rgba(12, 23, 38, 0);
   }
   100% {
     transform: scale(0.95);
-    box-shadow: 0 0 0 0 rgba(37, 99, 235, 0);
+    box-shadow: 0 0 0 0 rgba(12, 23, 38, 0);
   }
 }
 
 .animate-pulse-ring {
-  animation: pulseRing 2s infinite;
+  animation: pulseRing 2.2s infinite;
 }

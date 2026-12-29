@@ -3,19 +3,19 @@ import { STATUS_METADATA } from '@/lib/constants/statuses';
 import { ShipmentStatus } from '@/lib/types';
 
 const COLOR_STYLES = {
-  blue: 'bg-slate-100 text-slate-800 border-slate-200/90',
-  indigo: 'bg-slate-100 text-slate-800 border-slate-200/90',
-  amber: 'bg-amber-50 text-amber-900 border-amber-200',
-  orange: 'bg-blue-50 text-blue-800 border-blue-200',
-  emerald: 'bg-emerald-50 text-emerald-800 border-emerald-200',
-  rose: 'bg-rose-50 text-rose-800 border-rose-200'
+  blue: 'bg-slate-100 text-[#0C1726] border-slate-300/80',
+  indigo: 'bg-slate-100 text-[#0C1726] border-slate-300/80',
+  amber: 'bg-amber-50 text-amber-950 border-amber-300/90',
+  orange: 'bg-sky-50 text-sky-950 border-sky-300/90',
+  emerald: 'bg-emerald-50 text-emerald-900 border-emerald-300/90',
+  rose: 'bg-rose-50 text-rose-900 border-rose-300/90'
 };
 
 const DOT_STYLES = {
-  blue: 'bg-slate-600',
-  indigo: 'bg-slate-700',
-  amber: 'bg-amber-500',
-  orange: 'bg-blue-600',
+  blue: 'bg-[#0C1726]',
+  indigo: 'bg-[#0C1726]',
+  amber: 'bg-amber-600',
+  orange: 'bg-sky-700',
   emerald: 'bg-emerald-600',
   rose: 'bg-rose-600'
 };
@@ -34,11 +34,13 @@ export function StatusBadge({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 rounded-md border font-medium whitespace-nowrap ${
+      className={`inline-flex items-center gap-1.5 rounded border font-semibold tracking-tight whitespace-nowrap ${
         COLOR_STYLES[meta.color]
-      } ${size === 'md' ? 'px-2.5 py-1 text-xs' : 'px-2 py-0.5 text-[11px]'}`}
+      } ${size === 'md' ? 'px-3 py-1 text-xs' : 'px-2 py-0.5 text-[11px]'}`}
     >
-      <span className={`h-1.5 w-1.5 rounded-full shrink-0 ${DOT_STYLES[meta.color]}`} />
+      <span
+        className={`h-1.5 w-1.5 rounded-full shrink-0 ${DOT_STYLES[meta.color]}`}
+      />
       {text}
     </span>
   );

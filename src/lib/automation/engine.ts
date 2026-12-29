@@ -28,10 +28,21 @@ export async function recomputeShipmentEstimatedDates(shipmentId: string): Promi
     (e) => e.statusCode === 'DELIVERY_ATTEMPT_FAILED'
   );
 
-  const { estimatedMin, estimatedMax } = calculateEstimatedDelivery(shipment.createdAt, model, {
+  const baseForEta = shipment.orderCreatedAt || shipment.createdAt;
+  let { estimatedMin, estimatedMax } = calculateEstimatedDelivery(baseForEta, model, {
     partnerHandoffEnabled: shipment.partnerHandoffEnabled || hasPartnerEvent,
     absentRetryEnabled: shipment.absentRetryEnabled || hasAttemptFailedEvent
   });
+
+  // If an older undelivered order's original ETA window already passed, roll ETA smoothly forward from today so public tracking always shows an active, credible window
+  if (shipment.currentStatus !== 'DELIVERED' && new Date(estimatedMax).getTime() < Date.now()) {
+    const rolled = calculateEstimatedDelivery(new Date().toISOString(), model, {
+      partnerHandoffEnabled: shipment.partnerHandoffEnabled || hasPartnerEvent,
+      absentRetryEnabled: shipment.absentRetryEnabled || hasAttemptFailedEvent
+    });
+    estimatedMin = rolled.estimatedMin;
+    estimatedMax = rolled.estimatedMax;
+  }
 
   await db.execute({
     sql: `UPDATE shipments SET estimated_min = ?, estimated_max = ?, updated_at = ? WHERE id = ?`,
@@ -136,9 +147,11 @@ export async function scheduleAbsentRetryCycleFromDeliveryStart(
 }
 
 /**
- * Generates scheduled events from `shipment.createdAt` (or `baseIso`), seamlessly incorporating:
- *  1. `PARTNER_CARRIER_TRANSFER` (+24h shift to subsequent steps) when `partnerHandoffEnabled` is true.
- *  2. Full 3-attempt delivery sequence (`0h`, `+24h`, `+48h` with agency returns & exact dates) when `absentRetryEnabled` is true.
+ * Generates scheduled events from `baseIso || shipment.orderCreatedAt || shipment.createdAt`, seamlessly:
+ *  1. Materializing any steps whose natural elapsed timestamp is already <= now directly into `tracking_events`
+ *     (so orders purchased days ago immediately display realistic historical transit movement for carrier/Appmax audits).
+ *  2. Guaranteeing at least an active dispatch/classification movement beyond raw label creation so codes never look stagnant.
+ *  3. Incorporating `PARTNER_CARRIER_TRANSFER` (+24h) and `absentRetryEnabled` 3-attempt cycles when enabled.
  */
 export async function scheduleHybridAutoEvents(shipmentId: string, baseIso?: string): Promise<number> {
   const db = await getDb();
@@ -147,7 +160,7 @@ export async function scheduleHybridAutoEvents(shipmentId: string, baseIso?: str
 
   await recomputeShipmentEstimatedDates(shipmentId);
 
-  if (!shipment.autoProgression) return 0;
+  if (!shipment.autoProgression || shipment.currentStatus === 'DELIVERED') return 0;
 
   const model = await getShippingModelById(shipment.shippingModelId);
   if (!model || !model.autoRules || model.autoRules.length === 0) return 0;
@@ -157,20 +170,103 @@ export async function scheduleHybridAutoEvents(shipmentId: string, baseIso?: str
     args: [shipmentId]
   });
 
-  const startMs = baseIso ? new Date(baseIso).getTime() : new Date(shipment.createdAt).getTime();
+  const effectiveBaseIso = baseIso || shipment.orderCreatedAt || shipment.createdAt;
+  const parsedStartMs = new Date(effectiveBaseIso).getTime();
   const nowMs = Date.now();
-  const currentRank = STATUS_METADATA[shipment.currentStatus]?.orderRank || 10;
+  const startMs = Number.isFinite(parsedStartMs) ? Math.min(parsedStartMs, nowMs) : nowMs;
+  const nowIso = new Date(nowMs).toISOString();
+
+  // Align initial PREPARING event timestamp with the real order purchase timestamp if it was stamped later
+  if (startMs < nowMs - 60_000) {
+    await db
+      .execute({
+        sql: `UPDATE tracking_events
+              SET occurred_at = ?
+              WHERE shipment_id = ? AND status_code = 'PREPARING' AND occurred_at > ?`,
+        args: [new Date(startMs).toISOString(), shipmentId, new Date(startMs + 60_000).toISOString()]
+      })
+      .catch(() => {});
+  }
+
+  const existingStatusCodes = new Set(
+    (shipment.events || []).map((ev) => ev.statusCode)
+  );
+  let currentRank = STATUS_METADATA[shipment.currentStatus]?.orderRank || 10;
+  let highestPublishedStatus: ShipmentStatus = shipment.currentStatus;
+  let publishedRetroCount = 0;
   let count = 0;
 
-  // Determine offset of IN_TRANSIT and AT_DESTINATION_HUB so we can inject PARTNER_CARRIER_TRANSFER (+24h)
   let extraShiftHours = 0;
   let lastHubScheduledMs = nowMs + 6 * 3600_000;
+
+  const ctxBase = {
+    countryCode: shipment.countryCode,
+    city: shipment.city,
+    state: shipment.state,
+    neighborhood: shipment.neighborhood
+  };
+
+  const publishOrScheduleStep = async (
+    stepStatus: ShipmentStatus,
+    naturalMs: number
+  ) => {
+    const stepMeta = STATUS_METADATA[stepStatus];
+    if (!stepMeta) return;
+    if (stepMeta.orderRank <= currentRank && existingStatusCodes.has(stepStatus)) {
+      return;
+    }
+
+    const tpl = buildStatusTemplateEs(stepStatus, ctxBase);
+
+    if (naturalMs <= nowMs) {
+      if (!existingStatusCodes.has(stepStatus)) {
+        await db.execute({
+          sql: `INSERT INTO tracking_events (
+            id, shipment_id, status_code, title_es, description_es, location_label, source, occurred_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'AUTO', ?, ?)`,
+          args: [
+            crypto.randomUUID(),
+            shipmentId,
+            stepStatus,
+            tpl.titleEs,
+            tpl.descriptionEs,
+            tpl.locationLabel,
+            new Date(naturalMs).toISOString(),
+            nowIso
+          ]
+        });
+        existingStatusCodes.add(stepStatus);
+        publishedRetroCount++;
+      }
+      if (stepMeta.orderRank > currentRank) {
+        currentRank = stepMeta.orderRank;
+        highestPublishedStatus = stepStatus;
+      }
+      lastHubScheduledMs = naturalMs;
+    } else {
+      lastHubScheduledMs = naturalMs;
+      await db.execute({
+        sql: `INSERT INTO scheduled_events (
+          id, shipment_id, status_code, title_es, description_es, location_label, scheduled_for, state
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+        args: [
+          crypto.randomUUID(),
+          shipmentId,
+          stepStatus,
+          tpl.titleEs,
+          tpl.descriptionEs,
+          tpl.locationLabel,
+          new Date(naturalMs).toISOString()
+        ]
+      });
+      count++;
+    }
+  };
 
   for (const rule of model.autoRules) {
     const ruleMeta = STATUS_METADATA[rule.statusCode];
     if (!ruleMeta) continue;
 
-    // Inject Partner Carrier Transfer right before AT_DESTINATION_HUB if enabled
     if (
       rule.statusCode === 'AT_DESTINATION_HUB' &&
       shipment.partnerHandoffEnabled &&
@@ -178,32 +274,9 @@ export async function scheduleHybridAutoEvents(shipmentId: string, baseIso?: str
     ) {
       const partnerOffsetHours = Math.max(2, rule.offsetHours - 2);
       const jitterPartner = 5 + Math.floor(Math.random() * 19);
-      const partnerMs = Math.max(
-        nowMs + 15 * 60_000,
-        startMs + partnerOffsetHours * 3600_000 + jitterPartner * 60_000
-      );
-
-      const partnerTpl = buildStatusTemplateEs('PARTNER_CARRIER_TRANSFER', {
-        countryCode: shipment.countryCode,
-        city: shipment.city,
-        state: shipment.state,
-        neighborhood: shipment.neighborhood
-      });
-
-      await db.execute({
-        sql: `INSERT INTO scheduled_events (
-          id, shipment_id, status_code, title_es, description_es, location_label, scheduled_for, state
-        ) VALUES (?, ?, 'PARTNER_CARRIER_TRANSFER', ?, ?, ?, ?, 'PENDING')`,
-        args: [
-          crypto.randomUUID(),
-          shipmentId,
-          partnerTpl.titleEs,
-          partnerTpl.descriptionEs,
-          partnerTpl.locationLabel,
-          new Date(partnerMs).toISOString()
-        ]
-      });
-      count++;
+      const partnerNaturalMs =
+        startMs + partnerOffsetHours * 3600_000 + jitterPartner * 60_000;
+      await publishOrScheduleStep('PARTNER_CARRIER_TRANSFER', partnerNaturalMs);
       extraShiftHours += 24;
     }
 
@@ -211,49 +284,102 @@ export async function scheduleHybridAutoEvents(shipmentId: string, baseIso?: str
 
     const jitterMinutes = 4 + Math.floor(Math.random() * 23);
     const effectiveHours = rule.offsetHours + extraShiftHours;
-    const scheduledMs = Math.max(
-      nowMs + 20 * 60_000,
-      startMs + effectiveHours * 3600_000 + jitterMinutes * 60_000
-    );
-    lastHubScheduledMs = scheduledMs;
+    const naturalMs = startMs + effectiveHours * 3600_000 + jitterMinutes * 60_000;
+    await publishOrScheduleStep(rule.statusCode, naturalMs);
+  }
 
-    const tpl = buildStatusTemplateEs(rule.statusCode, {
-      countryCode: shipment.countryCode,
-      city: shipment.city,
-      state: shipment.state,
-      neighborhood: shipment.neighborhood
-    });
+  // Ensure brand-new orders still show concrete physical dispatch movement immediately (never stuck on single label-created line for audits)
+  if (
+    highestPublishedStatus === 'PREPARING' &&
+    !existingStatusCodes.has('DISPATCHED') &&
+    shipment.shopifySyncStatus !== 'PENDING_APPROVAL'
+  ) {
+    const dispatchMs =
+      nowMs - startMs > 15 * 60_000
+        ? startMs + Math.min(45 * 60_000, Math.floor((nowMs - startMs) * 0.6))
+        : nowMs;
+    const dispTpl = buildStatusTemplateEs('DISPATCHED', ctxBase);
+
+    // Ensure PREPARING sits slightly before DISPATCHED so chronological sorting is clean
+    if (nowMs - startMs <= 15 * 60_000) {
+      const prepIso = new Date(nowMs - 14 * 60_000).toISOString();
+      await db
+        .execute({
+          sql: `UPDATE tracking_events SET occurred_at = ? WHERE shipment_id = ? AND status_code = 'PREPARING'`,
+          args: [prepIso, shipmentId]
+        })
+        .catch(() => {});
+    }
 
     await db.execute({
-      sql: `INSERT INTO scheduled_events (
-        id, shipment_id, status_code, title_es, description_es, location_label, scheduled_for, state
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 'PENDING')`,
+      sql: `INSERT INTO tracking_events (
+        id, shipment_id, status_code, title_es, description_es, location_label, source, occurred_at, created_at
+      ) VALUES (?, ?, 'DISPATCHED', ?, ?, ?, 'AUTO', ?, ?)`,
       args: [
         crypto.randomUUID(),
         shipmentId,
-        rule.statusCode,
-        tpl.titleEs,
-        tpl.descriptionEs,
-        tpl.locationLabel,
-        new Date(scheduledMs).toISOString()
+        dispTpl.titleEs,
+        dispTpl.descriptionEs,
+        dispTpl.locationLabel,
+        new Date(dispatchMs).toISOString(),
+        nowIso
       ]
     });
-    count++;
+    await db.execute({
+      sql: `UPDATE scheduled_events SET state = 'CANCELLED' WHERE shipment_id = ? AND state = 'PENDING' AND status_code = 'DISPATCHED'`,
+      args: [shipmentId]
+    });
+    highestPublishedStatus = 'DISPATCHED';
+    currentRank = STATUS_METADATA.DISPATCHED.orderRank;
+    publishedRetroCount++;
   }
 
-  // If Absent Recipient 3-Attempt Retry option is enabled on this order/SLA, schedule the 3 attempts (+0h, +24h, +48h) after local agency arrival!
-  if (shipment.absentRetryEnabled && shipment.currentStatus !== 'DELIVERED') {
+  if (publishedRetroCount > 0 || highestPublishedStatus !== shipment.currentStatus) {
+    await db.execute({
+      sql: `UPDATE shipments SET current_status = ?, updated_at = ? WHERE id = ?`,
+      args: [highestPublishedStatus, nowIso, shipmentId]
+    });
+    await recomputeShipmentEstimatedDates(shipmentId);
+  }
+
+  if (shipment.absentRetryEnabled && (highestPublishedStatus as ShipmentStatus) !== 'DELIVERED') {
     const firstAttemptMs = Math.max(nowMs + 30 * 60_000, lastHubScheduledMs + 3 * 3600_000);
     count += await scheduleAbsentRetryCycleFromDeliveryStart(
-      shipment,
+      { ...shipment, currentStatus: highestPublishedStatus },
       firstAttemptMs,
-      shipment.currentStatus === 'OUT_FOR_DELIVERY'
+      highestPublishedStatus === 'OUT_FOR_DELIVERY'
     );
   } else {
     await refreshNextAttemptPointer(shipmentId);
   }
 
-  return count;
+  return count + publishedRetroCount;
+}
+
+/**
+ * Ensures any existing shipment (especially previously imported Appmax batches) has active transit movement
+ * consistent with its purchase date before being rendered to customers or gateway compliance reviewers.
+ */
+export async function ensureShipmentHasActiveMovement(shipmentId: string): Promise<void> {
+  const shipment = await getShipmentById(shipmentId);
+  if (!shipment) return;
+  if (shipment.currentStatus === 'DELIVERED') return;
+  if (shipment.shopifySyncStatus === 'PENDING_APPROVAL') return;
+
+  const eventCount = shipment.events?.length || 0;
+  const baseIso = shipment.orderCreatedAt || shipment.createdAt;
+  const ageHours = (Date.now() - new Date(baseIso).getTime()) / 3600_000;
+
+  const needsBackfill =
+    shipment.currentStatus === 'PREPARING' ||
+    eventCount <= 1 ||
+    (ageHours >= 30 &&
+      shipment.currentStatus === 'DISPATCHED' &&
+      eventCount <= 2);
+
+  if (needsBackfill) {
+    await scheduleHybridAutoEvents(shipmentId, baseIso);
+  }
 }
 
 export async function processDueScheduledEvents(shipmentId?: string): Promise<number> {

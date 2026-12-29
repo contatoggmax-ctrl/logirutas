@@ -5,6 +5,8 @@ import {
   getAppmaxAccountById,
   getPortalSettings,
   getProductById,
+  getShipmentById,
+  getShipmentByTrackingCode,
   getShippingModelById,
   listAppmaxAccounts
 } from '@/lib/db/queries';
@@ -12,12 +14,13 @@ import { normalizeCountryCode } from '@/lib/constants/countries';
 import { buildStatusTemplateEs } from '@/lib/constants/statuses';
 import { calculateEstimatedDelivery, parseExternalOrderDateToIso } from '@/lib/utils/dates';
 import {
+  ensureShipmentHasActiveMovement,
   recomputeShipmentEstimatedDates,
   scheduleHybridAutoEvents
 } from '@/lib/automation/engine';
 import { sendShipmentUpdateEmail } from '@/lib/email/mailer';
-import { AppmaxAccount, CountryCode } from '@/lib/types';
-import { pushTrackingCodeToAppmax } from './client';
+import { AppmaxAccount, CountryCode, Shipment } from '@/lib/types';
+import { fetchAppmaxOrderById, pushTrackingCodeToAppmax } from './client';
 
 function pickStr(...vals: Array<unknown>): string {
   for (const v of vals) {
@@ -835,14 +838,17 @@ export async function importAppmaxOrderPayload(
     neighborhood
   });
 
+  const baseStartIso =
+    parsedOrderDateIso && parsedOrderDateIso <= nowIso ? parsedOrderDateIso : nowIso;
+
   await db.execute({
     sql: `INSERT INTO tracking_events (
       id, shipment_id, status_code, title_es, description_es, location_label, source, occurred_at, created_at
     ) VALUES (?, ?, 'PREPARING', ?, ?, ?, 'SYSTEM', ?, ?)`,
-    args: [createUuid(), shipmentId, tpl.titleEs, tpl.descriptionEs, tpl.locationLabel, nowIso, nowIso]
+    args: [createUuid(), shipmentId, tpl.titleEs, tpl.descriptionEs, tpl.locationLabel, baseStartIso, nowIso]
   });
 
-  await scheduleHybridAutoEvents(shipmentId, nowIso);
+  await scheduleHybridAutoEvents(shipmentId, baseStartIso);
 
   const settings = await getPortalSettings();
   let emailSent = false;
@@ -1065,14 +1071,17 @@ export async function ensureOfflineShipmentForAppmaxId(
     neighborhood: 'Centro'
   });
 
+  const offlineBaseIso =
+    orderDateHintIso && orderDateHintIso <= nowIso ? orderDateHintIso : nowIso;
+
   await db.execute({
     sql: `INSERT INTO tracking_events (
       id, shipment_id, status_code, title_es, description_es, location_label, source, occurred_at, created_at
     ) VALUES (?, ?, 'PREPARING', ?, ?, ?, 'SYSTEM', ?, ?)`,
-    args: [createUuid(), shipmentId, tpl.titleEs, tpl.descriptionEs, tpl.locationLabel, nowIso, nowIso]
+    args: [createUuid(), shipmentId, tpl.titleEs, tpl.descriptionEs, tpl.locationLabel, offlineBaseIso, nowIso]
   });
 
-  await scheduleHybridAutoEvents(shipmentId, nowIso);
+  await scheduleHybridAutoEvents(shipmentId, offlineBaseIso);
 
   return {
     created: true,
@@ -1148,4 +1157,75 @@ export async function pushExistingShipmentTrackingToAppmax(
     args: [lastMsg, new Date().toISOString(), shipmentId]
   });
   return { ok: false, orderId, trackingCode, error: lastMsg };
+}
+
+/**
+ * Resolves any public tracking code lookup (`/track/[code]` or `/api/track/[code]`):
+ *  1. If the shipment exists in `shipments`, ensures active transit movement consistent with its purchase date.
+ *  2. If the code was generated via "Apenas Baixar Arquivo CSV" (`appmax_csv_codes`), automatically hydrates it
+ *     on-the-fly from the connected Appmax API (or local fallback with realistic transit history) so customers
+ *     and Appmax compliance reviewers NEVER encounter "Sin registros / Guía no localizada".
+ */
+export async function resolvePublicShipmentForTrackingCode(
+  rawCode: string
+): Promise<Shipment | null> {
+  const cleanCode = rawCode.trim().toUpperCase();
+  if (!cleanCode) return null;
+
+  const existing = await getShipmentByTrackingCode(cleanCode);
+  if (existing) {
+    await ensureShipmentHasActiveMovement(existing.id);
+    return getShipmentByTrackingCode(cleanCode);
+  }
+
+  const db = await getDb();
+  const csvCached = await db.execute({
+    sql: `SELECT order_id, country_code, created_at
+          FROM appmax_csv_codes
+          WHERE UPPER(tracking_code) = ?
+          LIMIT 1`,
+    args: [cleanCode]
+  });
+
+  if (csvCached.rows.length === 0) {
+    return null;
+  }
+
+  const orderId = String(csvCached.rows[0].order_id || '').trim();
+  const countryCode = normalizeCountryCode(
+    csvCached.rows[0].country_code ? String(csvCached.rows[0].country_code) : 'AR',
+    'AR'
+  );
+  const cachedCreatedAt = csvCached.rows[0].created_at
+    ? String(csvCached.rows[0].created_at)
+    : null;
+
+  if (!orderId) return null;
+
+  const activeAccounts = (await listAppmaxAccounts()).filter((a) => a.isActive);
+
+  // Probe connected Appmax accounts to hydrate real city/neighborhood, product, and original purchase date
+  for (const acc of activeAccounts) {
+    try {
+      const apiOrder = await fetchAppmaxOrderById(acc, orderId);
+      const imported = await importAppmaxOrderPayload(acc, apiOrder, {
+        forceSendEmail: false,
+        forcePushTracking: false
+      });
+      await ensureShipmentHasActiveMovement(imported.shipmentId);
+      return getShipmentById(imported.shipmentId);
+    } catch {
+      // Try next account
+    }
+  }
+
+  // Fallback for orders belonging to an Appmax store without API credentials connected yet
+  const fallback = await ensureOfflineShipmentForAppmaxId(
+    orderId,
+    activeAccounts[0] || null,
+    { countryCode },
+    cachedCreatedAt
+  );
+  await ensureShipmentHasActiveMovement(fallback.shipmentId);
+  return getShipmentById(fallback.shipmentId);
 }
