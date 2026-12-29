@@ -7,12 +7,10 @@ import {
   Plus,
   Copy,
   RefreshCw,
-  CheckCircle2,
   Trash2,
   HelpCircle,
   Edit3,
   ExternalLink,
-  Webhook,
   ShieldCheck
 } from 'lucide-react';
 import { CountryCode, ShippingModel, ShopifyStore } from '@/lib/types';
@@ -303,27 +301,6 @@ export default function AdminShopifyHubPage() {
     }
   };
 
-  const handleSimulateWebhook = async (country: CountryCode, storeId?: string) => {
-    setBusyId(storeId || country);
-    try {
-      const res = await fetch('/api/admin/shopify/simulate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ countryCode: country, storeId })
-      });
-      const data = await res.json();
-      if (res.ok) {
-        toast(
-          `Pedido Shopify ${data.orderNumber} (${country}) recebido! Código pré-gerado: ${data.trackingCode}`,
-          'success'
-        );
-        router.push('/admin');
-      }
-    } finally {
-      setBusyId(null);
-    }
-  };
-
   const handleDeleteStore = async (st: ShopifyStore) => {
     if (!confirm(`Desconectar a loja "${st.storeLabel}"?`)) return;
     await fetch(`/api/admin/shopify/stores/${st.id}`, { method: 'DELETE' });
@@ -346,32 +323,32 @@ export default function AdminShopifyHubPage() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4">
       {/* Header */}
-      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-            Central Multi-Lojas Shopify
+          <h1 className="text-lg font-semibold text-slate-900 tracking-tight">
+            Lojas Shopify
           </h1>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Conecte suas lojas via OAuth Oficial 1-Clique (gera token <code className="font-mono text-xs">shpat_</code> permanente e ativa o webhook <code className="font-mono text-xs">orders/paid</code> automaticamente).
+          <p className="text-xs text-slate-500 mt-0.5">
+            Conecte suas lojas Shopify para importar pedidos automaticamente e marcar envios como processados.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
           <button
             onClick={() => setShowGuide((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-3.5 py-2.5 text-xs font-semibold text-slate-700 whitespace-nowrap cursor-pointer"
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 px-3 text-xs font-medium text-slate-700 cursor-pointer"
           >
-            <HelpCircle className="w-4 h-4 text-blue-600 shrink-0" />
-            {showGuide ? 'Ocultar Checklist Dev Dashboard' : 'Checklist Dev Dashboard (2 min)'}
+            <HelpCircle className="w-3.5 h-3.5 text-slate-500 shrink-0" />
+            {showGuide ? 'Ocultar Guia' : 'Guia de Conexão'}
           </button>
           <button
             onClick={openNewStore}
-            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-sm px-4 py-2.5 shadow-sm whitespace-nowrap cursor-pointer"
+            className="h-8 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs px-3.5 cursor-pointer"
           >
-            <Plus className="w-4 h-4 shrink-0" />
-            Conectar Loja Shopify
+            <Plus className="w-3.5 h-3.5 shrink-0" />
+            Conectar Loja
           </button>
         </div>
       </div>
@@ -459,32 +436,6 @@ export default function AdminShopifyHubPage() {
           </ol>
         </div>
       )}
-
-      {/* Instant Webhook Simulator Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div>
-          <h3 className="font-semibold text-xs text-slate-900 uppercase tracking-wider">
-            Ambiente de Homologação (Simulador de Webhook)
-          </h3>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Gere uma ordem de teste para validar importação de endereço, foto do produto e fila semi-automática.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-2 sm:flex sm:flex-wrap gap-2 shrink-0">
-          {COUNTRY_LIST.map((c) => (
-            <button
-              key={c.code}
-              onClick={() => handleSimulateWebhook(c.code)}
-              disabled={busyId === c.code}
-              className="h-8 inline-flex items-center justify-center gap-1.5 rounded-md bg-slate-50 hover:bg-slate-900 hover:text-white border border-slate-200 px-3 text-xs font-medium text-slate-700 transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <span className="font-mono text-[10px] font-bold">{c.code}</span>
-              <span>Simular {c.namePt}</span>
-            </button>
-          ))}
-        </div>
-      </div>
 
       {/* Add / Edit Store Form */}
       {showForm && (
@@ -744,137 +695,120 @@ export default function AdminShopifyHubPage() {
           return (
             <div
               key={st.id}
-              className="bg-white rounded-2xl border border-slate-200 p-5 shadow-2xs space-y-4"
+              className="bg-white rounded-lg border border-slate-200 p-4 shadow-2xs space-y-3.5"
             >
               <div className="flex items-start justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <div className="w-10 h-10 rounded-md bg-slate-900 text-white flex items-center justify-center font-mono text-xs font-bold shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-8 h-8 rounded bg-slate-900 text-white flex items-center justify-center font-mono text-xs font-semibold shrink-0">
                     {c.code}
                   </div>
-                  <div>
+                  <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1.5">
-                      <h3 className="font-bold text-base text-slate-900">{st.storeLabel}</h3>
+                      <h3 className="font-semibold text-sm text-slate-900 truncate">
+                        {st.storeLabel}
+                      </h3>
                       <span
-                        className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${badge.cls}`}
+                        className={`text-[10px] font-semibold px-2 py-0.5 rounded ${badge.cls}`}
                       >
                         {badge.label}
                       </span>
-                      {st.webhooksRegistered && (
-                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200">
-                          WEBHOOK AUTO
-                        </span>
-                      )}
                     </div>
-                    <p className="text-xs font-mono text-slate-500">{st.shopDomain}</p>
-                    {st.clientId && (
-                      <p className="text-[10px] font-mono text-slate-400 mt-0.5">
-                        Client ID: {st.clientId.slice(0, 8)}...{st.clientId.slice(-6)}
-                      </p>
-                    )}
+                    <p className="text-xs font-mono text-slate-500 truncate">{st.shopDomain}</p>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 shrink-0">
+                  <button
+                    onClick={() => handleTestStore(st)}
+                    disabled={busyId === st.id}
+                    className="h-7 px-2 rounded border border-slate-200 text-[11px] font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                  >
+                    Testar
+                  </button>
                   <button
                     onClick={() => openEditStore(st)}
-                    className="p-1.5 rounded-lg text-slate-500 hover:bg-slate-100 cursor-pointer"
-                    title="Configurar credenciais e loja"
+                    className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 text-slate-500 hover:bg-slate-50 cursor-pointer"
+                    title="Editar loja"
                   >
-                    <Edit3 className="w-4 h-4" />
+                    <Edit3 className="w-3.5 h-3.5" />
                   </button>
                   <button
                     onClick={() => handleDeleteStore(st)}
-                    className="p-1.5 rounded-lg text-rose-500 hover:bg-rose-50 cursor-pointer"
+                    className="h-7 w-7 inline-flex items-center justify-center rounded border border-rose-200 text-rose-500 hover:bg-rose-50 cursor-pointer"
                     title="Remover loja"
                   >
-                    <Trash2 className="w-4 h-4" />
+                    <Trash2 className="w-3.5 h-3.5" />
                   </button>
                 </div>
               </div>
 
-              {/* Webhook Endpoint Box */}
-              <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3 space-y-1">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                    Endpoint de Webhook (orders/paid)
-                  </span>
+              <div className="rounded-md bg-slate-50 border border-slate-200/80 px-3 py-2 flex items-center justify-between gap-2">
+                <code className="text-[11px] font-mono text-slate-600 truncate flex-1">
+                  {webhookUrl}
+                </code>
+                <div className="flex items-center gap-2 shrink-0">
                   {!isDemoOrPending && !st.webhooksRegistered && (
                     <button
                       type="button"
                       onClick={() => handleRegisterWebhooks(st)}
                       disabled={busyId === st.id}
-                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
+                      className="text-[11px] font-semibold text-indigo-600 hover:underline cursor-pointer"
                     >
-                      <Webhook className="w-3 h-3" />
-                      Registrar Webhook Automaticamente
+                      Ativar Webhook
                     </button>
                   )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <code className="text-xs font-mono text-slate-700 truncate flex-1">
-                    {webhookUrl}
-                  </code>
                   <button
                     onClick={async () => {
                       await navigator.clipboard.writeText(webhookUrl);
                       toast('URL de Webhook copiada!', 'success');
                     }}
-                    className="inline-flex items-center gap-1 text-xs font-semibold text-blue-600 hover:underline shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 hover:underline cursor-pointer"
                   >
-                    <Copy className="w-3.5 h-3.5" />
+                    <Copy className="w-3 h-3" />
                     Copiar
                   </button>
                 </div>
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
                 <span className="text-[11px] text-slate-400">
-                  Último sync: {st.lastSyncAt ? formatDateTimePt(st.lastSyncAt) : 'Nunca'}
+                  Sync: {st.lastSyncAt ? formatDateTimePt(st.lastSyncAt) : 'Nunca'}
                 </span>
 
-                <div className="flex flex-wrap items-center gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {canRunOAuth && (
+                    <button
+                      onClick={() => handleAuthorizeOAuthNow(st)}
+                      className={`h-8 inline-flex items-center gap-1 rounded-md px-2.5 text-xs font-medium cursor-pointer ${
+                        st.accessToken === 'PENDING_OAUTH' || st.accessToken.startsWith('shpat_demo')
+                          ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                          : 'border border-slate-200 bg-white hover:bg-slate-50 text-slate-700'
+                      }`}
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      {st.accessToken === 'PENDING_OAUTH' || st.accessToken.startsWith('shpat_demo')
+                        ? 'Autorizar'
+                        : 'OAuth'}
+                    </button>
+                  )}
+
                   <button
                     onClick={() => {
                       setSelectedStoreId(st.id);
                       router.push('/admin');
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-50 hover:bg-slate-100 px-3 py-1.5 text-xs font-bold text-slate-900 cursor-pointer"
+                    className="h-8 inline-flex items-center rounded-md border border-slate-300 bg-white hover:bg-slate-50 px-2.5 text-xs font-medium text-slate-800 cursor-pointer"
                   >
-                    Abrir Painel desta Loja →
-                  </button>
-
-                  {canRunOAuth && (
-                    <button
-                      onClick={() => handleAuthorizeOAuthNow(st)}
-                      className={`inline-flex items-center gap-1.5 rounded-xl px-3 py-1.5 text-xs font-semibold cursor-pointer ${
-                        st.accessToken === 'PENDING_OAUTH' || st.accessToken.startsWith('shpat_demo')
-                          ? 'bg-blue-600 hover:bg-blue-700 text-white'
-                          : 'border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-700'
-                      }`}
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" />
-                      {st.accessToken === 'PENDING_OAUTH' || st.accessToken.startsWith('shpat_demo')
-                        ? 'Autorizar na Shopify'
-                        : 'Reautorizar OAuth'}
-                    </button>
-                  )}
-
-                  <button
-                    onClick={() => handleTestStore(st)}
-                    disabled={busyId === st.id}
-                    className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 cursor-pointer"
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />
-                    Testar Conexão
+                    Ver Pedidos
                   </button>
 
                   <button
                     onClick={() => handleSyncOrders(st)}
                     disabled={busyId === st.id}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white px-3.5 py-1.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                    className="h-8 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white px-3 text-xs font-medium cursor-pointer disabled:opacity-50"
                   >
                     <RefreshCw className={`w-3.5 h-3.5 ${busyId === st.id ? 'animate-spin' : ''}`} />
-                    Puxar Pedidos Agora
+                    Puxar Pedidos
                   </button>
                 </div>
               </div>

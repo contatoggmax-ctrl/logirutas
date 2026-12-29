@@ -55,13 +55,12 @@ async function compressImageFileToWebpDataUri(file: File): Promise<string> {
 
 export default function AdminProdutosPage() {
   const { toast } = useToast();
-  const { stores, selectedStoreId, selectedStore, loadingStores, syncVersion } = useAdminStore();
+  const { stores, selectedStore, loadingStores, syncVersion } = useAdminStore();
 
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [syncingCatalog, setSyncingCatalog] = useState(false);
-  const [showAllStores, setShowAllStores] = useState(true);
 
   // Modal / Form State
   const [showForm, setShowForm] = useState(false);
@@ -77,17 +76,13 @@ export default function AdminProdutosPage() {
     if (loadingStores) return;
     setLoading(true);
     try {
-      const params = new URLSearchParams();
-      if (!showAllStores && selectedStoreId && selectedStoreId !== 'ALL') {
-        params.set('shopifyStoreId', selectedStoreId);
-      }
-      const res = await fetch(`/api/admin/products?${params.toString()}`);
+      const res = await fetch('/api/admin/products');
       const data = await res.json();
       if (res.ok) setProducts(data.products || []);
     } finally {
       setLoading(false);
     }
-  }, [loadingStores, selectedStoreId, showAllStores]);
+  }, [loadingStores]);
 
   useEffect(() => {
     loadProducts();
@@ -231,58 +226,36 @@ export default function AdminProdutosPage() {
     loadProducts();
   };
 
-  const scopeTitle = selectedStore
-    ? selectedStore.storeLabel
-    : selectedStoreId === 'MANUAL'
-      ? 'Produtos Manuais / Avulsos'
-      : 'Todas as Lojas';
-
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+    <div className="space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <div className="flex flex-wrap items-center gap-2">
-            <h1 className="text-2xl font-extrabold text-slate-900 tracking-tight">
-              Catálogo de Produtos
-            </h1>
-            <span className="text-xs font-semibold px-2.5 py-1 rounded-full bg-slate-900 text-white">
-              {showAllStores ? 'Todas as Lojas + Globais' : `${scopeTitle} + Globais`}
-            </span>
-          </div>
-          <p className="text-sm text-slate-600 mt-0.5">
-            Produtos criados aqui ficam disponíveis para <strong>qualquer loja Shopify</strong> e não somem ao trocar de painel.
+          <h1 className="text-lg font-semibold text-slate-900 tracking-tight">
+            Produtos
+          </h1>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Produtos cadastrados aqui ficam disponíveis para todas as suas lojas Shopify e Appmax.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
-          {selectedStore && (
-            <button
-              type="button"
-              onClick={() => setShowAllStores((v) => !v)}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 font-semibold text-xs px-3.5 py-2.5 cursor-pointer"
-            >
-              {showAllStores
-                ? `Filtrar: ${selectedStore.storeLabel} + Globais`
-                : 'Mostrar Todos os Produtos'}
-            </button>
-          )}
           {selectedStore && !selectedStore.accessToken.startsWith('shpat_demo') && (
             <button
               type="button"
               onClick={handleSyncCatalogFromShopify}
               disabled={syncingCatalog}
-              className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-semibold text-xs sm:text-sm px-4 py-2.5 cursor-pointer disabled:opacity-50"
+              className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 font-medium text-xs px-3 cursor-pointer disabled:opacity-50"
             >
-              <RefreshCw className={`w-4 h-4 ${syncingCatalog ? 'animate-spin' : ''}`} />
-              {syncingCatalog ? 'Importando...' : 'Puxar Catálogo desta Shopify'}
+              <RefreshCw className={`w-3.5 h-3.5 ${syncingCatalog ? 'animate-spin' : ''}`} />
+              {syncingCatalog ? 'Importando...' : `Importar de ${selectedStore.storeLabel}`}
             </button>
           )}
           <button
             onClick={openCreateForm}
-            className="inline-flex items-center gap-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs sm:text-sm px-4 py-2.5 shadow-sm cursor-pointer"
+            className="h-8 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs px-3.5 cursor-pointer"
           >
-            <Plus className="w-4 h-4" />
-            Criar Novo Produto
+            <Plus className="w-3.5 h-3.5" />
+            Novo Produto
           </button>
         </div>
       </div>

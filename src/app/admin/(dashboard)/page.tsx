@@ -6,16 +6,15 @@ import {
   Plus,
   Search,
   Copy,
-  MessageSquare,
   ChevronRight,
   ExternalLink,
   Send,
-  RefreshCw,
   Package,
   AlertCircle,
   CheckCircle2,
   FileSpreadsheet,
-  Sparkles
+  Sparkles,
+  MoreHorizontal
 } from 'lucide-react';
 import { PortalSettings, Shipment, ShippingModel } from '@/lib/types';
 import { COUNTRY_LIST } from '@/lib/constants/countries';
@@ -42,7 +41,8 @@ interface Metrics {
 
 export default function AdminDashboardPage() {
   const { toast } = useToast();
-  const { selectedStoreId, selectedStore, loadingStores, syncVersion, refreshStores } = useAdminStore();
+  const { selectedStoreId, selectedStore, loadingStores, syncVersion, refreshStores } =
+    useAdminStore();
 
   const [shipments, setShipments] = useState<Shipment[]>([]);
   const [metrics, setMetrics] = useState<Metrics>({
@@ -63,14 +63,13 @@ export default function AdminDashboardPage() {
   const [bulkBusy, setBulkBusy] = useState(false);
   const [showAppmaxExport, setShowAppmaxExport] = useState(false);
   const [showSmartImport, setShowSmartImport] = useState(false);
+  const [openMenuId, setOpenMenuId] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
   const [country, setCountry] = useState('ALL');
   const [status, setStatus] = useState('ALL');
-  const [shippingModelId, setShippingModelId] = useState('ALL');
   const [shopifySyncStatus, setShopifySyncStatus] = useState('ALL');
 
-  // Clear selection whenever user switches Shopify store tab
   useEffect(() => {
     setSelectedIds([]);
   }, [selectedStoreId]);
@@ -83,7 +82,6 @@ export default function AdminDashboardPage() {
       if (search.trim()) params.set('search', search.trim());
       if (country !== 'ALL') params.set('country', country);
       if (status !== 'ALL') params.set('status', status);
-      if (shippingModelId !== 'ALL') params.set('shippingModelId', shippingModelId);
       if (shopifySyncStatus !== 'ALL') params.set('shopifySyncStatus', shopifySyncStatus);
       if (selectedStoreId && selectedStoreId !== 'ALL') {
         params.set('shopifyStoreId', selectedStoreId);
@@ -108,16 +106,7 @@ export default function AdminDashboardPage() {
     } finally {
       setLoading(false);
     }
-  }, [
-    loadingStores,
-    search,
-    country,
-    status,
-    shippingModelId,
-    shopifySyncStatus,
-    selectedStoreId,
-    toast
-  ]);
+  }, [loadingStores, search, country, status, shopifySyncStatus, selectedStoreId, toast]);
 
   useEffect(() => {
     fetchDashboard();
@@ -170,19 +159,7 @@ export default function AdminDashboardPage() {
       if (!res.ok) {
         toast(data.error || 'Erro ao avançar etapa.', 'error');
       } else {
-        if (data.shopifyPushWarning) {
-          toast(
-            `${s.trackingCode} → ${STATUS_METADATA[nextSt].shortPt} (Aviso Shopify: ${data.shopifyPushWarning})`,
-            'info'
-          );
-        } else {
-          toast(
-            s.shopifyOrderId
-              ? `${s.trackingCode} → ${STATUS_METADATA[nextSt].shortPt} (Processado na Shopify!)`
-              : `${s.trackingCode} → ${STATUS_METADATA[nextSt].shortPt}`,
-            'success'
-          );
-        }
+        toast(`${s.trackingCode} → ${STATUS_METADATA[nextSt].shortPt}`, 'success');
         fetchDashboard();
       }
     } finally {
@@ -201,16 +178,15 @@ export default function AdminDashboardPage() {
       const data = await res.json();
       if (!res.ok) {
         toast(data.error || 'Falha ao enviar fulfillment.', 'error');
-        fetchDashboard();
       } else {
         toast(
           forceLocalOnly
-            ? `Guia ${s.trackingCode} ativada localmente e automação iniciada!`
-            : `Guia ${s.trackingCode} sincronizada com a Shopify com sucesso!`,
+            ? `Guia ${s.trackingCode} ativada localmente!`
+            : `Guia ${s.trackingCode} sincronizada com a Shopify!`,
           'success'
         );
-        fetchDashboard();
       }
+      fetchDashboard();
     } finally {
       setBusyId(null);
     }
@@ -225,11 +201,10 @@ export default function AdminDashboardPage() {
       const data = await res.json();
       if (!res.ok) {
         toast(data.error || 'Falha ao enviar rastreio para a Appmax.', 'error');
-        fetchDashboard();
       } else {
         toast(`Código ${s.trackingCode} enviado para o pedido #${data.orderId} na Appmax!`, 'success');
-        fetchDashboard();
       }
+      fetchDashboard();
     } finally {
       setBusyId(null);
     }
@@ -248,12 +223,10 @@ export default function AdminDashboardPage() {
         body: JSON.stringify({ [field]: nextVal })
       });
       if (res.ok) {
-        const label =
-          field === 'partnerHandoffEnabled'
-            ? 'Transportadora Parceira (+24h)'
-            : 'Ciclo 3 Tentativas (+5d úteis)';
         toast(
-          `${s.trackingCode}: ${label} ${nextVal ? 'ATIVADO (prazo recalculado)' : 'DESATIVADO'}.`,
+          `${s.trackingCode}: ${
+            field === 'partnerHandoffEnabled' ? 'Parceira +24h' : '3 Tentativas +5d'
+          } ${nextVal ? 'ON' : 'OFF'}.`,
           'info'
         );
         fetchDashboard();
@@ -275,18 +248,12 @@ export default function AdminDashboardPage() {
       const data = await res.json();
       if (res.ok) {
         if (data.failed > 0) {
-          const sampleErr = data.errors?.[0]?.error || 'Erro ao comunicar com Shopify';
           toast(
-            `${data.approved} sincronizada(s), ${data.failed} falha(s): ${sampleErr}`,
+            `${data.approved} sincronizada(s), ${data.failed} falha(s).`,
             data.approved > 0 ? 'info' : 'error'
           );
         } else {
-          toast(
-            forceLocalOnly
-              ? `${data.approved} guia(s) ativada(s) localmente!`
-              : `${data.approved} guia(s) sincronizada(s) com a Shopify!`,
-            'success'
-          );
+          toast(`${data.approved} guia(s) sincronizada(s)!`, 'success');
           setSelectedIds([]);
         }
         fetchDashboard();
@@ -307,93 +274,72 @@ export default function AdminDashboardPage() {
   const scopeTitle = selectedStore
     ? selectedStore.storeLabel
     : selectedStoreId === 'MANUAL'
-      ? 'Guias Manuais / Avulsas'
+      ? 'Guias Avulsas / Appmax'
       : 'Todas as Lojas';
 
   return (
-    <div className="space-y-5">
-      {/* Clean Corporate Header */}
+    <div className="space-y-4">
+      {/* Clean Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-lg font-semibold text-slate-900 tracking-tight">
-              Guias de Rastreamento
+              Pedidos &amp; Rastreios
             </h1>
-            <span className="text-xs font-semibold px-2.5 py-0.5 rounded-full bg-slate-900 text-white">
+            <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-full bg-slate-200/70 text-slate-800">
               {scopeTitle}
             </span>
           </div>
           <p className="text-xs text-slate-500 mt-0.5">
-            {selectedStore
-              ? `Exibindo exclusivamente pedidos e guias da loja ${selectedStore.shopDomain}`
-              : 'Controle centralizado de remessas e sincronização de pedidos Shopify (AR · CL · CO · MX)'}
+            Gerencie suas guias, aprove envios da Shopify e acompanhe entregas.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0">
+        <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={fetchDashboard}
-            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white hover:bg-slate-50 px-3 text-xs font-medium text-slate-700 cursor-pointer"
+            type="button"
+            onClick={() => setShowSmartImport(true)}
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 px-3 text-xs font-medium text-slate-700 cursor-pointer"
           >
-            <RefreshCw className={`w-3.5 h-3.5 text-slate-500 ${loading ? 'animate-spin' : ''}`} />
-            Atualizar
+            <Sparkles className="w-3.5 h-3.5 text-slate-600" />
+            Importar Texto
           </button>
           <button
             type="button"
             onClick={() => setShowAppmaxExport(true)}
-            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 px-3 text-xs font-semibold text-emerald-900 cursor-pointer"
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 px-3 text-xs font-medium text-slate-700 cursor-pointer"
           >
             <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-            Exportar CSV Appmax
+            Exportar CSV
           </button>
-          <button
-            type="button"
-            onClick={() => setShowSmartImport(true)}
-            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-blue-300 bg-blue-50 hover:bg-blue-100 px-3 text-xs font-semibold text-blue-900 cursor-pointer"
-          >
-            <Sparkles className="w-3.5 h-3.5 text-blue-700" />
-            Importar Texto / Pedidos
-          </button>
-          <Link
-            href="/admin/produtos"
-            className="h-8 inline-flex items-center rounded-md border border-slate-200 bg-white hover:bg-slate-50 px-3 text-xs font-medium text-slate-700"
-          >
-            Produtos desta Loja
-          </Link>
           <Link
             href="/admin/rastreios/novo"
-            className="h-8 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs px-3.5 transition-colors"
+            className="h-8 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white font-medium text-xs px-3.5"
           >
             <Plus className="w-3.5 h-3.5" />
-            Emitir guia
+            Nova Guia
           </Link>
         </div>
       </div>
 
-      {/* Unified Enterprise Metric Bar */}
-      <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 overflow-hidden">
+      {/* Compact 4-Metric Summary */}
+      <div className="bg-white border border-slate-200 rounded-lg grid grid-cols-2 lg:grid-cols-4 divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
         <div className="px-4 py-3">
-          <span className="text-[11px] font-medium text-slate-500 block">Guias ativas</span>
+          <span className="text-[11px] font-medium text-slate-500 block">Guias Ativas</span>
           <span className="text-xl font-semibold text-slate-900 tabular-nums mt-0.5 block">
             {metrics.totalActive}
           </span>
         </div>
         <div className="px-4 py-3">
-          <span className="text-[11px] font-medium text-slate-500 block">Em preparação</span>
+          <span className="text-[11px] font-medium text-slate-500 block">Em Preparação</span>
           <span className="text-xl font-semibold text-slate-900 tabular-nums mt-0.5 block">
             {metrics.preparing}
           </span>
         </div>
         <div className="px-4 py-3">
-          <span className="text-[11px] font-medium text-slate-500 block">Em trânsito</span>
-          <span className="text-xl font-semibold text-slate-900 tabular-nums mt-0.5 block">
-            {metrics.inTransit}
-          </span>
-        </div>
-        <div className="px-4 py-3">
-          <span className="text-[11px] font-medium text-slate-500 block">Em rota hoje</span>
+          <span className="text-[11px] font-medium text-slate-500 block">Em Trânsito / Rota</span>
           <span className="text-xl font-semibold text-blue-700 tabular-nums mt-0.5 block">
-            {metrics.outForDelivery}
+            {metrics.inTransit + metrics.outForDelivery}
           </span>
         </div>
         <div className="px-4 py-3">
@@ -402,15 +348,9 @@ export default function AdminDashboardPage() {
             {metrics.delivered}
           </span>
         </div>
-        <div className="px-4 py-3">
-          <span className="text-[11px] font-medium text-slate-500 block">Exceções</span>
-          <span className="text-xl font-semibold text-rose-700 tabular-nums mt-0.5 block">
-            {metrics.exceptions}
-          </span>
-        </div>
       </div>
 
-      {/* Per-Store Presets & Bulk Edit */}
+      {/* Per-Store Presets (when a single Shopify store is selected) */}
       {selectedStore && (
         <StoreBulkPresetPanel
           store={selectedStore}
@@ -425,72 +365,46 @@ export default function AdminDashboardPage() {
 
       {/* Pending Shopify Callout */}
       {metrics.pendingShopifyApproval > 0 && (
-        <div className="bg-white border border-slate-200 border-l-4 border-l-slate-900 rounded-lg px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-          <div className="text-xs text-slate-700">
-            <strong className="font-semibold text-slate-900">
-              {metrics.pendingShopifyApproval} pedido(s) importado(s) da Shopify
+        <div className="bg-white border border-slate-200 border-l-4 border-l-slate-900 rounded-lg px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+          <span className="text-slate-700">
+            <strong className="text-slate-900">
+              {metrics.pendingShopifyApproval} pedido(s) da Shopify
             </strong>{' '}
-            aguardando liberação de fulfillment e notificação ao destinatário
-            {selectedStore ? ` (${selectedStore.storeLabel})` : ''}.
-            {metrics.syncErrorCount ? (
-              <span className="text-rose-700 font-medium ml-1">
-                • {metrics.syncErrorCount} com alerta de permissão (reautorize OAuth em Integrações Shopify se usar 3PL ou ative localmente).
-              </span>
-            ) : null}
-          </div>
-          <div className="flex items-center gap-3 shrink-0">
-            <button
-              onClick={() =>
-                setShopifySyncStatus(
-                  shopifySyncStatus === 'PENDING_APPROVAL' ? 'ALL' : 'PENDING_APPROVAL'
-                )
-              }
-              className="text-xs font-semibold text-slate-900 hover:underline cursor-pointer"
-            >
-              {shopifySyncStatus === 'PENDING_APPROVAL'
-                ? 'Exibir todas as guias'
-                : 'Filtrar fila pendente →'}
-            </button>
-          </div>
+            aguardando aprovação de envio.
+          </span>
+          <button
+            onClick={() =>
+              setShopifySyncStatus(
+                shopifySyncStatus === 'PENDING_APPROVAL' ? 'ALL' : 'PENDING_APPROVAL'
+              )
+            }
+            className="font-semibold text-slate-900 hover:underline cursor-pointer"
+          >
+            {shopifySyncStatus === 'PENDING_APPROVAL' ? 'Mostrar todos' : 'Filtrar pendentes →'}
+          </button>
         </div>
       )}
 
-      {/* Compact Filter Bar + Table Container */}
-      <div className="bg-white border border-slate-200 rounded-lg overflow-hidden shadow-[0_1px_2px_rgba(15,23,42,0.03)]">
-        {/* Toolbar */}
+      {/* Clean Filter Bar + Zero-Horizontal-Scroll Table */}
+      <div className="bg-white border border-slate-200 rounded-lg shadow-2xs">
         <div className="p-3 border-b border-slate-200 bg-slate-50/50 space-y-2.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
-            <div className="lg:col-span-4 relative flex items-center">
+            <div className="lg:col-span-6 relative flex items-center">
               <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 pointer-events-none" />
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="Buscar guia, destinatário, cidade ou #pedido..."
+                placeholder="Buscar guia, cliente, e-mail, cidade ou #pedido..."
                 className="w-full h-8 rounded-md border border-slate-200 bg-white pl-8 pr-3 text-xs text-slate-900 placeholder:text-slate-400 focus:outline-none focus:border-slate-900"
               />
             </div>
 
             <div className="lg:col-span-2">
               <select
-                value={country}
-                onChange={(e) => setCountry(e.target.value)}
-                className="w-full h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:outline-none focus:border-slate-900"
-              >
-                <option value="ALL">País: Todos</option>
-                {COUNTRY_LIST.map((c) => (
-                  <option key={c.code} value={c.code}>
-                    {c.code} — {c.namePt}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div className="lg:col-span-2">
-              <select
                 value={status}
                 onChange={(e) => setStatus(e.target.value)}
-                className="w-full h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:outline-none focus:border-slate-900"
+                className="w-full h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
               >
                 <option value="ALL">Status: Todos</option>
                 {ALL_STATUSES.map((st) => (
@@ -503,14 +417,14 @@ export default function AdminDashboardPage() {
 
             <div className="lg:col-span-2">
               <select
-                value={shippingModelId}
-                onChange={(e) => setShippingModelId(e.target.value)}
-                className="w-full h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:outline-none focus:border-slate-900"
+                value={country}
+                onChange={(e) => setCountry(e.target.value)}
+                className="w-full h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
               >
-                <option value="ALL">Serviço: Todos</option>
-                {shippingModels.map((sm) => (
-                  <option key={sm.id} value={sm.id}>
-                    {sm.namePt}
+                <option value="ALL">País: Todos</option>
+                {COUNTRY_LIST.map((c) => (
+                  <option key={c.code} value={c.code}>
+                    {c.code} — {c.namePt}
                   </option>
                 ))}
               </select>
@@ -520,20 +434,19 @@ export default function AdminDashboardPage() {
               <select
                 value={shopifySyncStatus}
                 onChange={(e) => setShopifySyncStatus(e.target.value)}
-                className="w-full h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700 focus:outline-none focus:border-slate-900"
+                className="w-full h-8 rounded-md border border-slate-200 bg-white px-2.5 text-xs text-slate-700"
               >
-                <option value="ALL">Fila: Todas</option>
-                <option value="PENDING_APPROVAL">Pendente / Aguardando</option>
-                <option value="SYNCED">Sincronizado Shopify</option>
-                <option value="SYNC_ERROR">Com Alerta Sync</option>
-                <option value="MANUAL">Emissão manual</option>
+                <option value="ALL">Origem: Todas</option>
+                <option value="PENDING_APPROVAL">Pendentes Shopify</option>
+                <option value="SYNCED">Processados Shopify</option>
+                <option value="MANUAL">Appmax / Manuais</option>
               </select>
             </div>
           </div>
 
           {selectedIds.length > 0 && (
             <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-900 text-white rounded-md px-3 py-2 text-xs">
-              <span>{selectedIds.length} guia(s) selecionada(s)</span>
+              <span className="font-medium">{selectedIds.length} selecionada(s)</span>
               <div className="flex flex-wrap items-center gap-2">
                 <button
                   onClick={() => setSelectedIds([])}
@@ -543,38 +456,38 @@ export default function AdminDashboardPage() {
                 </button>
                 <button
                   onClick={() => setShowAppmaxExport(true)}
-                  className="inline-flex items-center gap-1.5 rounded border border-emerald-500/60 bg-emerald-600 text-white font-semibold px-2.5 py-1 hover:bg-emerald-500 cursor-pointer"
+                  className="inline-flex items-center gap-1 rounded bg-emerald-600 text-white font-semibold px-2.5 py-1 hover:bg-emerald-500 cursor-pointer"
                 >
                   <FileSpreadsheet className="w-3 h-3" />
-                  CSV Appmax ({selectedIds.length})
+                  CSV ({selectedIds.length})
                 </button>
                 <button
                   onClick={() => handleBulkApproveShopify(true)}
                   disabled={bulkBusy}
-                  className="inline-flex items-center gap-1.5 rounded border border-slate-600 bg-slate-800 text-white font-medium px-2.5 py-1 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded border border-slate-600 bg-slate-800 text-white px-2.5 py-1 hover:bg-slate-700 cursor-pointer disabled:opacity-50"
                 >
                   <CheckCircle2 className="w-3 h-3" />
-                  Ativar Rastreio Local
+                  Ativar Local
                 </button>
                 <button
                   onClick={() => handleBulkApproveShopify(false)}
                   disabled={bulkBusy}
-                  className="inline-flex items-center gap-1.5 rounded bg-white text-slate-900 font-semibold px-2.5 py-1 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
+                  className="inline-flex items-center gap-1 rounded bg-white text-slate-900 font-semibold px-2.5 py-1 hover:bg-slate-100 cursor-pointer disabled:opacity-50"
                 >
                   <Send className="w-3 h-3" />
-                  {bulkBusy ? 'Sincronizando...' : 'Aprovar e enviar p/ Shopify'}
+                  {bulkBusy ? 'Enviando...' : 'Aprovar na Shopify'}
                 </button>
               </div>
             </div>
           )}
         </div>
 
-        {/* High-Density Data Table */}
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
+        {/* Zero-Scroll Responsive Table */}
+        <div className="w-full">
+          <table className="w-full lg:table-fixed text-left border-collapse">
             <thead>
               <tr className="border-b border-slate-200 bg-white text-[11px] font-medium text-slate-400 uppercase tracking-wider">
-                <th className="py-2.5 pl-4 pr-2 w-8">
+                <th className="py-2.5 pl-4 pr-2 w-9">
                   <input
                     type="checkbox"
                     checked={shipments.length > 0 && selectedIds.length === shipments.length}
@@ -584,19 +497,17 @@ export default function AdminDashboardPage() {
                     className="rounded border-slate-300"
                   />
                 </th>
-                <th className="py-2.5 px-3">N.º da Guia</th>
-                <th className="py-2.5 px-3">Destinatário / Local</th>
-                <th className="py-2.5 px-3">Conteúdo</th>
-                <th className="py-2.5 px-3">Serviço</th>
-                <th className="py-2.5 px-3">Status</th>
-                <th className="py-2.5 pl-3 pr-4 text-right">Operação</th>
+                <th className="py-2.5 px-3 lg:w-[23%]">Guia &amp; Pedido</th>
+                <th className="py-2.5 px-3 lg:w-[34%]">Cliente &amp; Produto</th>
+                <th className="py-2.5 px-3 lg:w-[21%]">Status &amp; Prazo</th>
+                <th className="py-2.5 pl-3 pr-4 lg:w-[22%] text-right">Ações</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 text-xs">
               {shipments.length === 0 && !loading && (
                 <tr>
-                  <td colSpan={7} className="py-10 text-center text-slate-400">
-                    Nenhum pedido encontrado nesta loja/filtro. Clique em &ldquo;Sincronizar Pedidos & Produtos&rdquo; na barra superior para buscar na Shopify.
+                  <td colSpan={5} className="py-10 text-center text-slate-400">
+                    Nenhuma guia encontrada neste filtro.
                   </td>
                 </tr>
               )}
@@ -610,229 +521,151 @@ export default function AdminDashboardPage() {
 
                 return (
                   <tr key={s.id} className="hover:bg-slate-50/70 transition-colors">
-                    <td className="py-3 pl-4 pr-2 align-middle">
+                    <td className="py-3 pl-4 pr-2 align-top">
                       <input
                         type="checkbox"
                         checked={selectedIds.includes(s.id)}
                         onChange={() => toggleSelect(s.id)}
-                        className="rounded border-slate-300"
+                        className="mt-0.5 rounded border-slate-300"
                       />
                     </td>
 
-                    <td className="py-3 px-3 align-middle whitespace-nowrap">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 px-1.5 py-0.5 rounded">
+                    {/* Column 1: Guide & Order Origin */}
+                    <td className="py-3 px-3 align-top min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200 px-1.5 py-0.5 rounded shrink-0">
                           {s.countryCode}
                         </span>
                         <Link
                           href={`/admin/rastreios/${s.id}`}
-                          className="font-mono font-semibold text-slate-900 hover:underline"
+                          className="font-mono font-semibold text-slate-900 hover:underline truncate"
                         >
                           {s.trackingCode}
                         </Link>
                       </div>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
-                        <span>{s.shopifyOrderNumber ? `Shopify ${s.shopifyOrderNumber}` : 'Manual'}</span>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-slate-500">
+                        <span className="truncate">
+                          {s.gatewayOrderId
+                            ? `Appmax #${s.gatewayOrderId}`
+                            : s.shopifyOrderNumber
+                              ? `Shopify ${s.shopifyOrderNumber}`
+                              : 'Manual'}
+                        </span>
+                        <span>·</span>
+                        <span>{formatDateTimePt(s.createdAt).slice(0, 5)}</span>
+                      </div>
+
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
                         {selectedStoreId === 'ALL' && s.shopifyStoreLabel && (
-                          <span className="text-[10px] font-medium text-slate-600 bg-slate-100 px-1.5 rounded">
+                          <span className="text-[10px] font-medium text-slate-600 bg-slate-100 px-1.5 py-0.5 rounded truncate max-w-[140px]">
                             {s.shopifyStoreLabel}
                           </span>
                         )}
-                        <span>·</span>
-                        <span>{formatDateTimePt(s.createdAt).slice(0, 10)}</span>
-                        {s.shopifyOrderId &&
-                          s.shopifySyncStatus === 'SYNCED' &&
-                          s.shopifyFulfillmentId &&
-                          !s.shopifyFulfillmentId.startsWith('local_') &&
-                          !s.shopifyFulfillmentId.startsWith('synced_') &&
-                          !s.shopifyFulfillmentId.startsWith('demo_') && (
-                            <span className="text-[10px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 rounded">
-                              ✓ Processado Shopify
-                            </span>
-                          )}
                         {s.shopifySyncStatus === 'PENDING_APPROVAL' && (
-                          <span className="text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 px-1.5 rounded">
-                            Não processado Shopify
+                          <span className="text-[10px] font-medium text-amber-800 bg-amber-50 border border-amber-200 px-1.5 py-0.5 rounded">
+                            Pendente Shopify
                           </span>
                         )}
                         {s.shopifySyncStatus === 'SYNC_ERROR' && (
                           <span
-                            title={s.shopifySyncError || 'Erro ao enviar fulfillment para Shopify'}
-                            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-1.5 rounded cursor-help"
+                            title={s.shopifySyncError || 'Erro Shopify'}
+                            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-1.5 py-0.5 rounded"
                           >
                             <AlertCircle className="w-2.5 h-2.5" />
-                            Erro Sync
+                            Alerta Shopify
+                          </span>
+                        )}
+                        {s.shopifyOrderId && s.shopifySyncStatus === 'SYNCED' && (
+                          <span className="text-[10px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 px-1.5 py-0.5 rounded">
+                            ✓ Shopify
                           </span>
                         )}
                         {s.gatewayOrderId && s.appmaxSyncStatus === 'SYNCED' && (
-                          <span className="text-[10px] font-medium text-blue-800 bg-blue-50 border border-blue-200 px-1.5 rounded">
-                            ✓ Appmax #{s.gatewayOrderId}
+                          <span className="text-[10px] font-medium text-blue-800 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded">
+                            ✓ Appmax
                           </span>
-                        )}
-                        {s.gatewayOrderId && s.appmaxSyncStatus === 'ERROR' && (
-                          <span
-                            title={s.appmaxSyncError || 'Erro ao enviar código para Appmax'}
-                            className="inline-flex items-center gap-0.5 text-[10px] font-medium text-rose-700 bg-rose-50 border border-rose-200 px-1.5 rounded cursor-help"
-                          >
-                            <AlertCircle className="w-2.5 h-2.5" />
-                            Erro Appmax
-                          </span>
-                        )}
-                        {s.refundData && (
-                          <Link
-                            href="/admin/reembolsos"
-                            className={`text-[10px] font-medium px-1.5 rounded border ${
-                              s.refundData.status === 'APPROVED'
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : s.refundData.status === 'SECURITY_FORM_REQUIRED'
-                                  ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                  : 'bg-rose-50 text-rose-800 border-rose-200'
-                            }`}
-                          >
-                            {s.refundData.status === 'APPROVED'
-                              ? 'Reembolsado'
-                              : s.refundData.status === 'SECURITY_FORM_REQUIRED'
-                                ? '2º Form. Seg.'
-                                : 'Pediu Reembolso'}
-                          </Link>
                         )}
                       </div>
-                      {s.shopifySyncStatus === 'SYNC_ERROR' && s.shopifySyncError && (
-                        <p className="text-[10px] text-rose-600 max-w-[230px] truncate mt-0.5" title={s.shopifySyncError}>
-                          {s.shopifySyncError}
-                        </p>
-                      )}
                     </td>
 
-                    <td className="py-3 px-3 align-middle">
-                      <p className="font-medium text-slate-900 truncate max-w-[190px]">
+                    {/* Column 2: Customer + Product stacked cleanly */}
+                    <td className="py-3 px-3 align-top min-w-0">
+                      <p className="font-medium text-slate-900 truncate">
                         {s.customerName}
                       </p>
-                      <p className="text-[11px] text-slate-500 truncate max-w-[190px]">
+                      <p className="text-[11px] text-slate-500 truncate">
                         {s.city}, {s.state}
                       </p>
-                    </td>
 
-                    <td className="py-3 px-3 align-middle">
-                      {firstItem ? (
-                        <div className="flex items-center gap-2 max-w-[200px]">
+                      {firstItem && (
+                        <div className="mt-1.5 flex items-center gap-1.5 min-w-0">
                           {firstItem.productImageSnapshot ? (
                             <img
                               src={firstItem.productImageSnapshot}
-                              alt={firstItem.productNameEsSnapshot}
-                              className="w-7 h-7 rounded border border-slate-200 object-cover bg-slate-50 shrink-0"
+                              alt=""
+                              className="w-5 h-5 rounded border border-slate-200 object-cover bg-slate-50 shrink-0"
                             />
                           ) : (
-                            <div className="w-7 h-7 rounded border border-slate-200 bg-slate-50 flex items-center justify-center text-slate-400 shrink-0">
-                              <Package className="w-3.5 h-3.5" />
-                            </div>
+                            <Package className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                           )}
-                          <div className="min-w-0">
-                            <p className="text-slate-800 font-medium truncate">
-                              {firstItem.quantity}× {firstItem.productNameEsSnapshot}
-                            </p>
-                            {firstItem.variantLabel && (
-                              <p className="text-[11px] text-slate-400 truncate">
-                                {firstItem.variantLabel}
-                              </p>
-                            )}
-                          </div>
+                          <span className="text-[11px] text-slate-600 truncate">
+                            {firstItem.quantity}× {firstItem.productNameEsSnapshot}
+                          </span>
                         </div>
-                      ) : (
-                        <span className="text-slate-400">—</span>
                       )}
                     </td>
 
-                    <td className="py-3 px-3 align-middle whitespace-nowrap">
-                      <div className="flex items-center justify-between gap-2">
-                        <p className="text-slate-800 font-medium">
-                          {s.shippingModel?.namePt.replace(/\s*\(.*\)/, '') || 'Padrão'}
-                        </p>
-                        <span className="text-[10px] font-mono text-slate-400">
-                          até {formatDateTimePt(s.estimatedMax).slice(0, 5)}
-                        </span>
+                    {/* Column 3: Status + Delivery Rules */}
+                    <td className="py-3 px-3 align-top min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <StatusBadge status={s.currentStatus} lang="pt" />
                       </div>
+                      <p className="text-[11px] text-slate-500 mt-1 truncate">
+                        {s.shippingModel?.namePt.replace(/\s*\(.*\)/, '') || 'Padrão'} · até{' '}
+                        {formatDateTimePt(s.estimatedMax).slice(0, 5)}
+                      </p>
                       <div className="mt-1 flex flex-wrap items-center gap-1">
                         <button
                           type="button"
                           disabled={busyId === s.id}
                           onClick={() => handleQuickToggleOption(s, 'partnerHandoffEnabled')}
-                          title="Clique para ativar/desativar Transferência p/ Transportadora Parceira (+24h)"
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
                             s.partnerHandoffEnabled
                               ? 'bg-indigo-50 text-indigo-800 border-indigo-200'
                               : 'bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-700'
                           }`}
                         >
-                          Parceira +24h: {s.partnerHandoffEnabled ? 'ON' : 'OFF'}
+                          +24h: {s.partnerHandoffEnabled ? 'ON' : 'OFF'}
                         </button>
                         <button
                           type="button"
                           disabled={busyId === s.id}
                           onClick={() => handleQuickToggleOption(s, 'absentRetryEnabled')}
-                          title="Clique para ativar/desativar Ausente & 3 Tentativas (+5 dias úteis)"
-                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors cursor-pointer ${
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-medium border cursor-pointer ${
                             s.absentRetryEnabled
                               ? 'bg-amber-50 text-amber-900 border-amber-200'
                               : 'bg-slate-50 text-slate-400 border-slate-200 hover:text-slate-700'
                           }`}
                         >
-                          3 Tentativas +5d: {s.absentRetryEnabled ? 'ON' : 'OFF'}
+                          3 Tent.: {s.absentRetryEnabled ? 'ON' : 'OFF'}
                         </button>
                       </div>
                     </td>
 
-                    <td className="py-3 px-3 align-middle whitespace-nowrap">
-                      <StatusBadge status={s.currentStatus} lang="pt" />
-                    </td>
-
-                    <td className="py-3 pl-3 pr-4 align-middle whitespace-nowrap">
-                      <div className="flex items-center justify-end gap-1">
+                    {/* Column 4: Compact Actions (Never overflows horizontally!) */}
+                    <td className="py-3 pl-3 pr-4 align-top text-right">
+                      <div className="inline-flex items-center justify-end gap-1 relative">
                         {needsApproval ? (
-                          <>
-                            <button
-                              onClick={() => handleApproveShopify(s, false)}
-                              disabled={busyId === s.id}
-                              className="h-7 inline-flex items-center gap-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium px-2.5 cursor-pointer disabled:opacity-50"
-                            >
-                              <Send className="w-3 h-3" />
-                              {s.shopifySyncStatus === 'SYNC_ERROR' ? 'Tentar Sync' : 'Aprovar'}
-                            </button>
-                            {s.shopifySyncStatus === 'SYNC_ERROR' && (
-                              <button
-                                onClick={() => handleApproveShopify(s, true)}
-                                disabled={busyId === s.id}
-                                title="Ativar guia e e-mail no LogiRutas mesmo sem criar fulfillment na Shopify"
-                                className="h-7 inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 text-[11px] font-semibold px-2 cursor-pointer disabled:opacity-50"
-                              >
-                                Ativar Local
-                              </button>
-                            )}
-                          </>
-                        ) : s.shopifyOrderId ? (
                           <button
                             onClick={() => handleApproveShopify(s, false)}
                             disabled={busyId === s.id}
-                            title="Reenviar código de rastreio e marcar como Processado na Shopify"
-                            className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 cursor-pointer disabled:opacity-50"
+                            className="h-7 inline-flex items-center gap-1 rounded bg-slate-900 hover:bg-slate-800 text-white text-[11px] font-medium px-2.5 cursor-pointer disabled:opacity-50"
                           >
-                            <Send className="w-3.5 h-3.5" />
+                            <Send className="w-3 h-3" />
+                            Aprovar
                           </button>
-                        ) : null}
-
-                        {s.gatewayOrderId && s.appmaxSyncStatus !== 'SYNCED' && (
-                          <button
-                            onClick={() => handlePushAppmax(s)}
-                            disabled={busyId === s.id}
-                            title={`Enviar código ${s.trackingCode} direto para a Appmax (Pedido #${s.gatewayOrderId})`}
-                            className="h-7 inline-flex items-center gap-1 rounded border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 text-[11px] font-semibold px-2 cursor-pointer disabled:opacity-50"
-                          >
-                            <Send className="w-3 h-3 text-blue-700" />
-                            Appmax
-                          </button>
-                        )}
-
-                        {nextSt && (
+                        ) : nextSt ? (
                           <button
                             onClick={() => handleAdvanceStatus(s)}
                             disabled={busyId === s.id}
@@ -842,39 +675,101 @@ export default function AdminDashboardPage() {
                             <span>Avançar</span>
                             <ChevronRight className="w-3 h-3 text-slate-400" />
                           </button>
-                        )}
+                        ) : null}
 
                         <button
                           onClick={() => handleCopyLink(s.trackingCode)}
                           title="Copiar link de rastreio"
-                          className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+                          className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
                         >
                           <Copy className="w-3.5 h-3.5" />
                         </button>
 
-                        <button
-                          onClick={() => handleCopySpanishMessage(s)}
-                          title="Copiar notificação em espanhol"
-                          className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
-                        >
-                          <MessageSquare className="w-3.5 h-3.5" />
-                        </button>
-
-                        <Link
-                          href={`/track/${s.trackingCode}`}
-                          target="_blank"
-                          title="Visualizar página pública"
-                          className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 text-slate-500 hover:bg-slate-50 hover:text-slate-900"
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                        </Link>
-
                         <Link
                           href={`/admin/rastreios/${s.id}`}
-                          className="h-7 inline-flex items-center rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-[11px] font-medium px-2.5"
+                          className="h-7 inline-flex items-center rounded border border-slate-300 bg-white hover:bg-slate-50 text-slate-900 text-[11px] font-medium px-2"
                         >
-                          Gerenciar
+                          Abrir
                         </Link>
+
+                        {/* More Actions Dropdown */}
+                        <div className="relative">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOpenMenuId((prev) => (prev === s.id ? null : s.id))
+                            }
+                            className="h-7 w-7 inline-flex items-center justify-center rounded border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-slate-900 cursor-pointer"
+                          >
+                            <MoreHorizontal className="w-3.5 h-3.5" />
+                          </button>
+
+                          {openMenuId === s.id && (
+                            <>
+                              <div
+                                className="fixed inset-0 z-20"
+                                onClick={() => setOpenMenuId(null)}
+                              />
+                              <div className="absolute right-0 mt-1 w-48 rounded-md border border-slate-200 bg-white shadow-lg py-1 z-30 text-left text-xs">
+                                <Link
+                                  href={`/track/${s.trackingCode}`}
+                                  target="_blank"
+                                  onClick={() => setOpenMenuId(null)}
+                                  className="flex items-center justify-between px-3 py-1.5 text-slate-700 hover:bg-slate-50"
+                                >
+                                  <span>Ver página pública</span>
+                                  <ExternalLink className="w-3 h-3 text-slate-400" />
+                                </Link>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenMenuId(null);
+                                    handleCopySpanishMessage(s);
+                                  }}
+                                  className="w-full text-left px-3 py-1.5 text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                >
+                                  Copiar mensagem (ES)
+                                </button>
+                                {s.shopifySyncStatus === 'SYNC_ERROR' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      handleApproveShopify(s, true);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-emerald-700 font-medium hover:bg-emerald-50 cursor-pointer"
+                                  >
+                                    Ativar guia localmente
+                                  </button>
+                                )}
+                                {s.shopifyOrderId && !needsApproval && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      handleApproveShopify(s, false);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-slate-700 hover:bg-slate-50 cursor-pointer"
+                                  >
+                                    Reenviar p/ Shopify
+                                  </button>
+                                )}
+                                {s.gatewayOrderId && s.appmaxSyncStatus !== 'SYNCED' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setOpenMenuId(null);
+                                      handlePushAppmax(s);
+                                    }}
+                                    className="w-full text-left px-3 py-1.5 text-blue-700 font-medium hover:bg-blue-50 cursor-pointer"
+                                  >
+                                    Liberar na Appmax
+                                  </button>
+                                )}
+                              </div>
+                            </>
+                          )}
+                        </div>
                       </div>
                     </td>
                   </tr>
