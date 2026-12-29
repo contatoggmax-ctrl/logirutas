@@ -4,12 +4,18 @@ import {
   createUuid,
   getAppmaxAccountById,
   getProductById,
-  getShopifyStoreById
+  getShopifyStoreById,
+  listAppmaxAccounts
 } from '@/lib/db/queries';
+import { normalizeCountryCode } from '@/lib/constants/countries';
+import { ALL_STATUSES, buildStatusTemplateEs } from '@/lib/constants/statuses';
 import {
   recomputeShipmentEstimatedDates,
   scheduleHybridAutoEvents
 } from '@/lib/automation/engine';
+import { CountryCode, ShipmentStatus } from '@/lib/types';
+
+const VALID_STATUS_SET = new Set<string>(ALL_STATUSES.map((s) => s.code));
 
 export async function POST(req: NextRequest) {
   try {
@@ -25,11 +31,11 @@ export async function POST(req: NextRequest) {
       | 'ALL_IN_STORE'
       | 'STORE_ONLY'
       | 'ALL_APPMAX'
-      | 'APPMAX_ACCOUNT_ONLY' = body.targetScope || 'ALL_IN_STORE';
+      | 'APPMAX_ACCOUNT_ONLY' = body.targetScope || 'SELECTED';
     const saveAsStoreDefault = Boolean(body.saveAsStoreDefault);
     const saveAsAppmaxDefault = Boolean(body.saveAsAppmaxDefault);
 
-    // Optional inline quick-created product (if user typed a new product name + photo directly in the bulk panel)
+    // 1. Optional inline quick-created global product
     let resolvedProductId: string | null | undefined =
       body.productId === 'KEEP'
         ? undefined
@@ -71,16 +77,36 @@ export async function POST(req: NextRequest) {
 
     const variantLabelOverride =
       body.variantLabel !== undefined ? String(body.variantLabel || '').trim() || null : undefined;
+    const quantityOverride =
+      body.quantity !== undefined && body.quantity !== null && String(body.quantity).trim() !== ''
+        ? Math.max(1, Number(body.quantity) || 1)
+        : undefined;
+
     const shippingModelId =
       body.shippingModelId && body.shippingModelId !== 'KEEP'
         ? String(body.shippingModelId).trim()
         : undefined;
+
+    const countryCodeOverride: CountryCode | undefined =
+      body.countryCode && body.countryCode !== 'KEEP'
+        ? normalizeCountryCode(String(body.countryCode), 'AR')
+        : undefined;
+
+    const statusOverride: ShipmentStatus | undefined =
+      body.currentStatus &&
+      body.currentStatus !== 'KEEP' &&
+      VALID_STATUS_SET.has(String(body.currentStatus))
+        ? (String(body.currentStatus) as ShipmentStatus)
+        : undefined;
+
     const partnerHandoffEnabled: boolean | undefined =
       typeof body.partnerHandoffEnabled === 'boolean' ? body.partnerHandoffEnabled : undefined;
     const absentRetryEnabled: boolean | undefined =
       typeof body.absentRetryEnabled === 'boolean' ? body.absentRetryEnabled : undefined;
+    const autoProgressionOverride: boolean | undefined =
+      typeof body.autoProgression === 'boolean' ? body.autoProgression : undefined;
 
-    // 1. Persist Store Default Preset if requested
+    // 2a. Persist Shopify Store Default Preset if requested
     let updatedStore = null;
     if (
       saveAsStoreDefault &&
@@ -96,6 +122,7 @@ export async function POST(req: NextRequest) {
           variantLabelOverride !== undefined ? variantLabelOverride : store.defaultVariantLabel;
         const nextDefModel =
           shippingModelId !== undefined ? shippingModelId : store.defaultShippingModelId;
+        const nextDefCountry = countryCodeOverride || store.defaultCountry;
         const nextDefPartner =
           partnerHandoffEnabled !== undefined
             ? partnerHandoffEnabled
@@ -105,13 +132,15 @@ export async function POST(req: NextRequest) {
 
         await db.execute({
           sql: `UPDATE shopify_stores
-                SET default_product_id = ?,
+                SET default_country = ?,
+                    default_product_id = ?,
                     default_variant_label = ?,
                     default_shipping_model_id = ?,
                     default_partner_handoff = ?,
                     default_absent_retry = ?
                 WHERE id = ?`,
           args: [
+            nextDefCountry,
             nextDefProd,
             nextDefVar,
             nextDefModel,
@@ -128,17 +157,24 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, updatedCount: 0, store: updatedStore });
     }
 
-    // 1b. Persist Appmax Account Default Preset if requested
+    // 2b. Persist Appmax Account Default Preset if requested
     let updatedAppmaxAccount = null;
-    if (saveAsAppmaxDefault && appmaxAccountId && appmaxAccountId !== 'ALL') {
-      const acc = await getAppmaxAccountById(appmaxAccountId);
-      if (acc) {
+    if (saveAsAppmaxDefault) {
+      const targetAccIds =
+        appmaxAccountId && appmaxAccountId !== 'ALL'
+          ? [appmaxAccountId]
+          : (await listAppmaxAccounts()).filter((a) => a.isActive).map((a) => a.id);
+
+      for (const accId of targetAccIds) {
+        const acc = await getAppmaxAccountById(accId);
+        if (!acc) continue;
         const nextDefProd =
           resolvedProductId !== undefined ? resolvedProductId : acc.defaultProductId;
         const nextDefVar =
           variantLabelOverride !== undefined ? variantLabelOverride : acc.defaultVariantLabel;
         const nextDefModel =
           shippingModelId !== undefined ? shippingModelId : acc.defaultShippingModelId;
+        const nextDefCountry = countryCodeOverride || acc.defaultCountry;
         const nextDefPartner =
           partnerHandoffEnabled !== undefined ? partnerHandoffEnabled : acc.defaultPartnerHandoff;
         const nextDefAbsent =
@@ -146,13 +182,15 @@ export async function POST(req: NextRequest) {
 
         await db.execute({
           sql: `UPDATE appmax_accounts
-                SET default_product_id = ?,
+                SET default_country = ?,
+                    default_product_id = ?,
                     default_variant_label = ?,
                     default_shipping_model_id = ?,
                     default_partner_handoff = ?,
                     default_absent_retry = ?
                 WHERE id = ?`,
           args: [
+            nextDefCountry,
             nextDefProd,
             nextDefVar,
             nextDefModel,
@@ -161,7 +199,9 @@ export async function POST(req: NextRequest) {
             acc.id
           ]
         });
-        updatedAppmaxAccount = await getAppmaxAccountById(acc.id);
+        if (accId === appmaxAccountId) {
+          updatedAppmaxAccount = await getAppmaxAccountById(acc.id);
+        }
       }
     }
 
@@ -169,28 +209,25 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, updatedCount: 0, appmaxAccount: updatedAppmaxAccount });
     }
 
-    // 2. Collect target shipment IDs
+    // 3. Collect target shipment IDs across any scope (Selected, Shopify Store, All Stores, Manual, or Appmax)
     let targetIds: string[] = [];
     if (targetScope === 'SELECTED' && Array.isArray(body.shipmentIds)) {
-      targetIds = body.shipmentIds.map((x: unknown) => String(x));
+      targetIds = body.shipmentIds.map((x: unknown) => String(x)).filter(Boolean);
     } else if (targetScope === 'ALL_APPMAX') {
       if (appmaxAccountId && appmaxAccountId !== 'ALL') {
         const res = await db.execute({
-          sql: 'SELECT id FROM shipments WHERE appmax_account_id = ?',
+          sql: "SELECT id FROM shipments WHERE appmax_account_id = ? AND id NOT LIKE 'ship-demo-%'",
           args: [appmaxAccountId]
         });
         targetIds = res.rows.map((r) => String(r.id));
       } else {
         const res = await db.execute(
-          "SELECT id FROM shipments WHERE (gateway_order_id IS NOT NULL AND gateway_order_id != '') OR appmax_account_id IS NOT NULL"
+          "SELECT id FROM shipments WHERE ((gateway_order_id IS NOT NULL AND gateway_order_id != '') OR appmax_account_id IS NOT NULL) AND id NOT LIKE 'ship-demo-%'"
         );
         targetIds = res.rows.map((r) => String(r.id));
       }
-    } else if (shopifyStoreId && shopifyStoreId !== 'ALL') {
-      if (shopifyStoreId === 'MANUAL') {
-        const res = await db.execute('SELECT id FROM shipments WHERE shopify_store_id IS NULL');
-        targetIds = res.rows.map((r) => String(r.id));
-      } else if (targetScope === 'PENDING_IN_STORE') {
+    } else if (targetScope === 'PENDING_IN_STORE') {
+      if (shopifyStoreId && shopifyStoreId !== 'ALL' && shopifyStoreId !== 'MANUAL') {
         const res = await db.execute({
           sql: `SELECT id FROM shipments
                 WHERE shopify_store_id = ?
@@ -199,24 +236,47 @@ export async function POST(req: NextRequest) {
         });
         targetIds = res.rows.map((r) => String(r.id));
       } else {
+        const res = await db.execute(
+          "SELECT id FROM shipments WHERE (shopify_sync_status = 'PENDING_APPROVAL' OR shopify_sync_status = 'SYNC_ERROR') AND id NOT LIKE 'ship-demo-%'"
+        );
+        targetIds = res.rows.map((r) => String(r.id));
+      }
+    } else if (targetScope === 'ALL_IN_STORE') {
+      if (shopifyStoreId === 'MANUAL') {
+        const res = await db.execute(
+          "SELECT id FROM shipments WHERE shopify_store_id IS NULL AND id NOT LIKE 'ship-demo-%'"
+        );
+        targetIds = res.rows.map((r) => String(r.id));
+      } else if (shopifyStoreId && shopifyStoreId !== 'ALL') {
         const res = await db.execute({
           sql: 'SELECT id FROM shipments WHERE shopify_store_id = ?',
           args: [shopifyStoreId]
         });
         targetIds = res.rows.map((r) => String(r.id));
+      } else {
+        const res = await db.execute(
+          "SELECT id FROM shipments WHERE id NOT LIKE 'ship-demo-%'"
+        );
+        targetIds = res.rows.map((r) => String(r.id));
       }
     }
 
-    // 3. Apply updates to each target shipment
+    // 4. Apply updates to each target shipment
     let updatedCount = 0;
     for (const shipId of targetIds) {
       const shipRowRes = await db.execute({
-        sql: 'SELECT id, shipping_model_id, partner_handoff_enabled, absent_retry_enabled, auto_progression, shopify_sync_status FROM shipments WHERE id = ?',
+        sql: `SELECT id, country_code, city, state, neighborhood, current_status,
+                     shipping_model_id, partner_handoff_enabled, absent_retry_enabled,
+                     auto_progression, shopify_sync_status, delivered_at
+              FROM shipments WHERE id = ?`,
         args: [shipId]
       });
       if (shipRowRes.rows.length === 0) continue;
       const row = shipRowRes.rows[0];
 
+      const nextCountry = (countryCodeOverride || String(row.country_code || 'AR')) as CountryCode;
+      const prevStatus = String(row.current_status) as ShipmentStatus;
+      const nextStatus = statusOverride || prevStatus;
       const nextModel = shippingModelId || String(row.shipping_model_id);
       const nextPartner =
         partnerHandoffEnabled !== undefined
@@ -226,24 +286,76 @@ export async function POST(req: NextRequest) {
         absentRetryEnabled !== undefined
           ? absentRetryEnabled
           : Number(row.absent_retry_enabled || 0) === 1;
+      const nextAutoProg =
+        autoProgressionOverride !== undefined
+          ? autoProgressionOverride
+          : Number(row.auto_progression ?? 1) === 1;
+      const nextDeliveredAt =
+        nextStatus === 'DELIVERED'
+          ? row.delivered_at
+            ? String(row.delivered_at)
+            : nowIso
+          : row.delivered_at
+            ? String(row.delivered_at)
+            : null;
 
       await db.execute({
         sql: `UPDATE shipments
-              SET shipping_model_id = ?,
+              SET country_code = ?,
+                  current_status = ?,
+                  shipping_model_id = ?,
                   partner_handoff_enabled = ?,
                   absent_retry_enabled = ?,
+                  auto_progression = ?,
+                  delivered_at = ?,
                   updated_at = ?
               WHERE id = ?`,
-        args: [nextModel, nextPartner ? 1 : 0, nextAbsent ? 1 : 0, nowIso, shipId]
+        args: [
+          nextCountry,
+          nextStatus,
+          nextModel,
+          nextPartner ? 1 : 0,
+          nextAbsent ? 1 : 0,
+          nextAutoProg ? 1 : 0,
+          nextDeliveredAt,
+          nowIso,
+          shipId
+        ]
       });
 
-      // Replace shipment_items if a catalog/custom product was selected
+      // Record a new tracking timeline event if currentStatus changed in bulk
+      if (statusOverride && statusOverride !== prevStatus) {
+        const tpl = buildStatusTemplateEs(statusOverride, {
+          countryCode: nextCountry,
+          city: String(row.city || 'Capital'),
+          state: String(row.state || nextCountry),
+          neighborhood: String(row.neighborhood || 'Centro')
+        });
+        await db.execute({
+          sql: `INSERT INTO tracking_events (
+            id, shipment_id, status_code, title_es, description_es, location_label, source, occurred_at, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, 'MANUAL', ?, ?)`,
+          args: [
+            createUuid(),
+            shipId,
+            statusOverride,
+            tpl.titleEs,
+            tpl.descriptionEs,
+            tpl.locationLabel,
+            nowIso,
+            nowIso
+          ]
+        });
+      }
+
+      // Replace or update shipment_items if product, variant, or quantity was modified
       if (chosenProduct) {
         const qtyRes = await db.execute({
           sql: 'SELECT SUM(quantity) AS total_qty, MAX(variant_label) AS prev_var FROM shipment_items WHERE shipment_id = ?',
           args: [shipId]
         });
-        const totalQty = Math.max(1, Number(qtyRes.rows[0]?.total_qty || 1));
+        const totalQty =
+          quantityOverride || Math.max(1, Number(qtyRes.rows[0]?.total_qty || 1));
         const prevVar = qtyRes.rows[0]?.prev_var ? String(qtyRes.rows[0].prev_var) : null;
         const finalVar =
           variantLabelOverride !== undefined
@@ -269,13 +381,29 @@ export async function POST(req: NextRequest) {
             totalQty
           ]
         });
+      } else if (variantLabelOverride !== undefined || quantityOverride !== undefined) {
+        if (variantLabelOverride !== undefined && quantityOverride !== undefined) {
+          await db.execute({
+            sql: 'UPDATE shipment_items SET variant_label = ?, quantity = ? WHERE shipment_id = ?',
+            args: [variantLabelOverride, quantityOverride, shipId]
+          });
+        } else if (variantLabelOverride !== undefined) {
+          await db.execute({
+            sql: 'UPDATE shipment_items SET variant_label = ? WHERE shipment_id = ?',
+            args: [variantLabelOverride, shipId]
+          });
+        } else if (quantityOverride !== undefined) {
+          await db.execute({
+            sql: 'UPDATE shipment_items SET quantity = ? WHERE shipment_id = ?',
+            args: [quantityOverride, shipId]
+          });
+        }
       }
 
       await recomputeShipmentEstimatedDates(shipId);
 
-      // Refresh scheduled events if auto_progression is active and already synced/manual
       const syncSt = String(row.shopify_sync_status || 'MANUAL');
-      if (Number(row.auto_progression) === 1 && syncSt !== 'PENDING_APPROVAL') {
+      if (nextAutoProg && syncSt !== 'PENDING_APPROVAL') {
         await scheduleHybridAutoEvents(shipId).catch(() => {});
       }
 
@@ -285,7 +413,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       ok: true,
       updatedCount,
-      store: updatedStore
+      store: updatedStore,
+      appmaxAccount: updatedAppmaxAccount
     });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Erro na atualização em massa.';

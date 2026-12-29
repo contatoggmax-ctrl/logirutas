@@ -24,7 +24,7 @@ import { formatDateTimePt } from '@/lib/utils/dates';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
 import { useAdminStore } from '@/components/admin/AdminStoreContext';
-import { StoreBulkPresetPanel } from '@/components/admin/StoreBulkPresetPanel';
+import { BulkOrderEditorPanel } from '@/components/admin/BulkOrderEditorPanel';
 import { AppmaxCsvExportModal } from '@/components/admin/AppmaxCsvExportModal';
 import { SmartBulkImportModal } from '@/components/admin/SmartBulkImportModal';
 
@@ -64,6 +64,7 @@ export default function AdminDashboardPage() {
   const [showAppmaxExport, setShowAppmaxExport] = useState(false);
   const [showSmartImport, setShowSmartImport] = useState(false);
   const [openMenuId, setOpenMenuId] = useState<string | null>(null);
+  const [bulkOpenSignal, setBulkOpenSignal] = useState(0);
 
   const [search, setSearch] = useState('');
   const [country, setCountry] = useState('ALL');
@@ -350,18 +351,21 @@ export default function AdminDashboardPage() {
         </div>
       </div>
 
-      {/* Per-Store Presets (when a single Shopify store is selected) */}
-      {selectedStore && (
-        <StoreBulkPresetPanel
-          store={selectedStore}
-          shippingModels={shippingModels}
-          selectedIds={selectedIds}
-          onApplied={() => {
-            refreshStores();
-            fetchDashboard();
-          }}
-        />
-      )}
+      {/* Unified Bulk Order Editor (Always available: Todas as Lojas, Shopify Store, or Appmax/Manuais) */}
+      <BulkOrderEditorPanel
+        mode="SHOPIFY_OR_GLOBAL"
+        scopeId={selectedStoreId}
+        scopeLabel={scopeTitle}
+        shopifyStore={selectedStore}
+        shippingModels={shippingModels}
+        selectedIds={selectedIds}
+        visibleIds={shipments.map((s) => s.id)}
+        forceOpenSignal={bulkOpenSignal}
+        onApplied={() => {
+          refreshStores();
+          fetchDashboard();
+        }}
+      />
 
       {/* Pending Shopify Callout */}
       {metrics.pendingShopifyApproval > 0 && (
@@ -453,6 +457,16 @@ export default function AdminDashboardPage() {
                   className="text-slate-300 hover:text-white px-2 cursor-pointer"
                 >
                   Desmarcar
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBulkOpenSignal((n) => n + 1);
+                    window.scrollTo({ top: 180, behavior: 'smooth' });
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-slate-500 bg-slate-800 text-white font-semibold px-2.5 py-1 hover:bg-slate-700 cursor-pointer"
+                >
+                  Editar em Massa ({selectedIds.length})
                 </button>
                 <button
                   onClick={() => setShowAppmaxExport(true)}

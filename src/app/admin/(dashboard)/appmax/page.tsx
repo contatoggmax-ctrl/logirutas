@@ -33,6 +33,7 @@ import { formatDateTimePt } from '@/lib/utils/dates';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
 import { AppmaxCsvExportModal } from '@/components/admin/AppmaxCsvExportModal';
+import { BulkOrderEditorPanel } from '@/components/admin/BulkOrderEditorPanel';
 
 interface BatchOrderRow {
   orderId: string;
@@ -134,6 +135,7 @@ export default function AdminAppmaxPage() {
   const [busyShipmentId, setBusyShipmentId] = useState<string | null>(null);
   const [bulkTableBusy, setBulkTableBusy] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
+  const [bulkOpenSignal, setBulkOpenSignal] = useState(0);
 
   // Credential Form State
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -1316,6 +1318,32 @@ export default function AdminAppmaxPage() {
         )}
       </div>
 
+      {/* Unified Bulk Order Editor for Appmax Guides */}
+      <div id="appmax-bulk-editor">
+        <BulkOrderEditorPanel
+          mode="APPMAX"
+          scopeId={selectedAccountId}
+          scopeLabel={
+            selectedAccountId === 'ALL'
+              ? 'Todas as Lojas Appmax'
+              : accountLabelMap.get(selectedAccountId) || 'Loja Appmax'
+          }
+          appmaxAccount={
+            selectedAccountId !== 'ALL'
+              ? accounts.find((a) => a.id === selectedAccountId) || null
+              : accounts[0] || null
+          }
+          shippingModels={shippingModels}
+          selectedIds={selectedShipmentIds}
+          visibleIds={shipments.map((s) => s.id)}
+          forceOpenSignal={bulkOpenSignal}
+          onApplied={() => {
+            loadAccountsAndCatalog();
+            loadAppmaxShipments();
+          }}
+        />
+      </div>
+
       {/* Zero-Scroll Appmax Guides Table */}
       <div className="bg-white border border-slate-200 rounded-lg shadow-2xs">
         <div className="p-3 border-b border-slate-200 bg-slate-50/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -1367,9 +1395,21 @@ export default function AdminAppmaxPage() {
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
+                onClick={() => {
+                  setBulkOpenSignal((n) => n + 1);
+                  document
+                    .getElementById('appmax-bulk-editor')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }}
+                className="h-7 px-2.5 rounded bg-white text-slate-900 font-semibold hover:bg-slate-100 cursor-pointer"
+              >
+                Editar em Massa ({selectedShipmentIds.length})
+              </button>
+              <button
+                type="button"
                 disabled={bulkTableBusy}
                 onClick={handleBulkApplyPresetsToTable}
-                className="h-7 px-2.5 rounded bg-white text-slate-900 font-medium hover:bg-slate-100 cursor-pointer"
+                className="h-7 px-2.5 rounded border border-slate-600 bg-slate-800 text-white font-medium hover:bg-slate-700 cursor-pointer"
               >
                 Aplicar Produto/Prazo Acima
               </button>
