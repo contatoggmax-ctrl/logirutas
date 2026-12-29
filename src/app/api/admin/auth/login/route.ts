@@ -6,17 +6,17 @@ import { SESSION_COOKIE_NAME, signSessionToken } from '@/lib/auth-edge';
 export async function POST(req: NextRequest) {
   try {
     const body = await req.json();
-    const email = String(body.email || '').trim().toLowerCase();
+    const identifier = String(body.username || body.email || '').trim().toLowerCase();
     const password = String(body.password || '');
 
-    if (!email || !password) {
-      return NextResponse.json({ error: 'Informe e-mail e senha.' }, { status: 400 });
+    if (!identifier || !password) {
+      return NextResponse.json({ error: 'Informe usuário e senha.' }, { status: 400 });
     }
 
     const db = await getDb();
     const res = await db.execute({
       sql: 'SELECT * FROM admins WHERE LOWER(email) = ? LIMIT 1',
-      args: [email]
+      args: [identifier]
     });
 
     if (res.rows.length === 0) {

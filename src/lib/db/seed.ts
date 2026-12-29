@@ -15,12 +15,12 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
   const nowIso = now.toISOString();
 
   // 1. Seed Default Admin
-  const adminEmail = (process.env.INITIAL_ADMIN_EMAIL || 'admin@loja.com').trim().toLowerCase();
-  const adminPass = process.env.INITIAL_ADMIN_PASSWORD || 'admin123';
+  const adminEmail = (process.env.INITIAL_ADMIN_EMAIL || 'admin100k').trim().toLowerCase();
+  const adminPass = process.env.INITIAL_ADMIN_PASSWORD || '100k';
   await client.execute({
     sql: `INSERT OR IGNORE INTO admins (id, name, email, password_hash, created_at)
           VALUES (?, ?, ?, ?, ?)`,
-    args: [crypto.randomUUID(), 'Administrador LATAM', adminEmail, hashPassword(adminPass), nowIso]
+    args: [crypto.randomUUID(), 'Admin 100k', adminEmail, hashPassword(adminPass), nowIso]
   });
 
   // 2. Seed Portal White-Label Settings

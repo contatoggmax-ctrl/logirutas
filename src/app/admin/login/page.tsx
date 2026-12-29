@@ -7,8 +7,8 @@ import { Box, ArrowRight } from 'lucide-react';
 import { useToast } from '@/components/ui/ToastProvider';
 
 export default function AdminLoginPage() {
-  const [email, setEmail] = useState('admin@loja.com');
-  const [password, setPassword] = useState('admin123');
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
   const [loading, setLoading] = useState(false);
   const router = useRouter();
   const { toast } = useToast();
@@ -20,7 +20,7 @@ export default function AdminLoginPage() {
       const res = await fetch('/api/admin/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ username, email: username, password })
       });
       const data = await res.json();
       if (!res.ok) {
@@ -61,15 +61,16 @@ export default function AdminLoginPage() {
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1">
-              E-mail corporativo
+              Usuário
             </label>
             <input
-              type="email"
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
+              type="text"
+              autoComplete="username"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
               required
               className="w-full h-9 rounded-md border border-slate-300 px-3 text-sm text-slate-900 focus:outline-none focus:border-slate-900"
-              placeholder="admin@loja.com"
+              placeholder="Digite seu usuário"
             />
           </div>
 
@@ -79,6 +80,7 @@ export default function AdminLoginPage() {
             </label>
             <input
               type="password"
+              autoComplete="current-password"
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               required

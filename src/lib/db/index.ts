@@ -1,6 +1,8 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { Client, createClient } from '@libsql/client';
+import { hashPassword, verifyPassword } from '@/lib/auth';
 import { seedDatabaseIfNeeded } from './seed';
 
 declare global {
@@ -306,6 +308,37 @@ export async function getDb(): Promise<Client> {
         // Ignore if empty
       }
       await seedDatabaseIfNeeded(client);
+
+      // Ensure user 'admin100k' (password '100k') exists on existing Turso/SQLite DBs and remove old demo login
+      try {
+        const targetUser = 'admin100k';
+        const targetPass = '100k';
+        const existingAdmin = await client.execute({
+          sql: 'SELECT id, password_hash FROM admins WHERE LOWER(email) = ? LIMIT 1',
+          args: [targetUser]
+        });
+        if (existingAdmin.rows.length === 0) {
+          await client.execute({
+            sql: `INSERT INTO admins (id, name, email, password_hash, created_at)
+                  VALUES (?, ?, ?, ?, ?)`,
+            args: [
+              crypto.randomUUID(),
+              'Admin 100k',
+              targetUser,
+              hashPassword(targetPass),
+              new Date().toISOString()
+            ]
+          });
+        } else if (!verifyPassword(targetPass, String(existingAdmin.rows[0].password_hash || ''))) {
+          await client.execute({
+            sql: 'UPDATE admins SET password_hash = ? WHERE id = ?',
+            args: [hashPassword(targetPass), String(existingAdmin.rows[0].id)]
+          });
+        }
+        await client.execute("DELETE FROM admins WHERE LOWER(email) = 'admin@loja.com'");
+      } catch {
+        // Ignore if table locked transiently
+      }
     })().catch((err) => {
       globalThis.__latamTrackerDbInitPromise = undefined;
       throw err;

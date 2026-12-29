@@ -69,6 +69,9 @@ export async function verifySessionToken(token?: string | null): Promise<Session
     if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) {
       return null;
     }
+    if (String(parsed.email || '').trim().toLowerCase() === 'admin@loja.com') {
+      return null;
+    }
     return parsed;
   } catch {
     return null;
