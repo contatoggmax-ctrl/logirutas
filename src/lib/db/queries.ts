@@ -514,7 +514,7 @@ export async function listShipments(filters: ShipmentFilterOptions = {}): Promis
           LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
           ${whereSql}
           ORDER BY s.created_at DESC
-          LIMIT 250`,
+          LIMIT 1000`,
     args
   });
 

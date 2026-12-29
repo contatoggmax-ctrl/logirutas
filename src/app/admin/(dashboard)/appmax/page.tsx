@@ -37,12 +37,17 @@ import { AppmaxCsvExportModal } from '@/components/admin/AppmaxCsvExportModal';
 interface BatchOrderRow {
   orderId: string;
   ok: boolean;
+  foundInApi?: boolean;
+  offlineFallback?: boolean;
   matchedAccountId?: string;
   matchedStoreLabel?: string;
   shipmentId?: string;
   created?: boolean;
   linkedExisting?: boolean;
   trackingCode?: string;
+  customerName?: string;
+  customerEmail?: string;
+  customerDocument?: string | null;
   emailSent?: boolean;
   appmaxSynced?: boolean;
   error?: string;
@@ -100,6 +105,15 @@ export default function AdminAppmaxPage() {
   const [presetPartnerHandoff, setPresetPartnerHandoff] = useState<boolean>(false);
   const [presetAbsentRetry, setPresetAbsentRetry] = useState<boolean>(false);
   const [batchSendEmail, setBatchSendEmail] = useState<boolean>(true);
+
+  // Batch Output & CSV Format / Sort Controls
+  const [batchCol1, setBatchCol1] = useState<'ORDER_ID' | 'EMAIL' | 'CPF'>('ORDER_ID');
+  const [batchDeliveryFormat, setBatchDeliveryFormat] = useState<'CODE' | 'LINK' | 'CODE_AND_LINK'>(
+    'CODE'
+  );
+  const [batchSortBy, setBatchSortBy] = useState<
+    'ORIGINAL' | 'ID_DESC' | 'ID_ASC' | 'EMAIL_ASC' | 'NAME_ASC'
+  >('ORIGINAL');
 
   // Batch Input & Preview
   const [rawIdsInput, setRawIdsInput] = useState<string>('');
@@ -254,24 +268,18 @@ export default function AdminAppmaxPage() {
     return `${base.replace(/\/$/, '')}/track/${code}`;
   };
 
-  const runBatchOperation = async (previewOnly: boolean) => {
-    if (accounts.length === 0) {
-      setShowCredentialsPanel(true);
-      toast('Conecte primeiro o Client ID e Secret da sua loja Appmax.', 'error');
-      return;
-    }
-
+  const runBatchOperation = async (previewOnly: boolean): Promise<BatchOrderRow[]> => {
     const targetIds =
       !previewOnly && checkedBatchOrderIds.length > 0 ? checkedBatchOrderIds : parsedInputIds;
 
     if (targetIds.length === 0) {
       toast('Cole os IDs dos pedidos ou carregue o CSV da Appmax.', 'error');
-      return;
+      return [];
     }
 
     if (!previewOnly && presetProductId === 'NEW' && !customProductNameEs.trim()) {
       toast('Digite o nome em espanhol do novo produto.', 'error');
-      return;
+      return [];
     }
 
     setBatchBusy(true);
@@ -280,10 +288,10 @@ export default function AdminAppmaxPage() {
       total: targetIds.length,
       label: previewOnly
         ? 'Consultando pedidos na Appmax...'
-        : 'Gerando guias e liberando na Appmax...'
+        : 'Gerando todas as guias e sincronizando com a Appmax...'
     });
 
-    const CHUNK_SIZE = 15;
+    const CHUNK_SIZE = 12;
     const accumulated: BatchOrderRow[] = [];
     let activeProdId = presetProductId;
     let totalSynced = 0;
@@ -302,8 +310,10 @@ export default function AdminAppmaxPage() {
             orderIds: slice.join(','),
             accountId: selectedAccountId,
             previewOnly,
+            allowOfflineFallback: true,
             sendEmail: batchSendEmail,
-            pushTracking: true,
+            pushTracking: accounts.length > 0,
+            pushValueMode: batchDeliveryFormat === 'LINK' ? 'LINK' : 'CODE',
             presets: {
               countryCode: presetCountry,
               shippingModelId: presetShippingModelId,
@@ -323,7 +333,7 @@ export default function AdminAppmaxPage() {
 
         const data = await res.json();
         if (!res.ok) {
-          toast(data.error || 'Erro ao comunicar com a API da Appmax.', 'error');
+          toast(data.error || 'Erro ao comunicar com o servidor.', 'error');
           break;
         }
 
@@ -346,7 +356,7 @@ export default function AdminAppmaxPage() {
           total: targetIds.length,
           label: previewOnly
             ? 'Consultando pedidos na Appmax...'
-            : 'Gerando guias e liberando na Appmax...'
+            : 'Gerando todas as guias e sincronizando com a Appmax...'
         });
       }
 
@@ -354,42 +364,108 @@ export default function AdminAppmaxPage() {
         const okIds = accumulated.filter((r) => r.ok).map((r) => r.orderId);
         setCheckedBatchOrderIds(okIds);
         toast(
-          okIds.length > 0
-            ? `${okIds.length} de ${accumulated.length} pedido(s) prontos para processar!`
-            : 'Nenhum pedido encontrado nas lojas conectadas.',
-          okIds.length > 0 ? 'success' : 'error'
+          `${okIds.length} de ${accumulated.length} pedido(s) prontos! Clique em "Processar" ou "Baixar CSV Completo" para gerar 100% das guias.`,
+          'success'
         );
       } else {
         await Promise.all([loadAccountsAndCatalog(), loadAppmaxShipments()]);
         toast(
-          `Concluído! ${totalSynced} liberado(s) na Appmax (${totalCreated} nova(s), ${totalLinked} vinculada(s)).`,
+          `100% concluído! ${accumulated.length} guia(s) prontas (${totalCreated} nova(s), ${totalLinked} vinculada(s), ${totalSynced} liberada(s) via API).`,
           'success'
         );
       }
+      return accumulated;
     } finally {
       setBatchBusy(false);
       setBatchProgress(null);
     }
   };
 
-  const handleDownloadProcessedBatchCsv = () => {
-    const ready = batchRows.filter(
+  const handleDownloadProcessedBatchCsv = async () => {
+    const targetCount =
+      checkedBatchOrderIds.length > 0 ? checkedBatchOrderIds.length : parsedInputIds.length;
+    if (targetCount === 0 && batchRows.length === 0) {
+      toast('Cole os IDs ou suba o CSV da Appmax primeiro.', 'error');
+      return;
+    }
+
+    // If any row in the batch doesn't have a generated tracking code yet (e.g. user only ran Preview), process automatically so 100% of rows are included!
+    let sourceRows = batchRows;
+    const readyCount = sourceRows.filter(
       (r) => r.ok && (r.trackingCode || r.preview?.existingTrackingCode)
-    );
-    if (ready.length === 0) return;
+    ).length;
+
+    if (sourceRows.length === 0 || readyCount < targetCount) {
+      const processed = await runBatchOperation(false);
+      if (processed.length === 0) return;
+      sourceRows = processed;
+    }
+
+    const enriched = sourceRows
+      .map((r, idx) => {
+        const code = (r.trackingCode || r.preview?.existingTrackingCode || '').trim();
+        const link = code ? getPublicLink(code) : '';
+        const rawEmail = (r.customerEmail || r.preview?.customerEmail || '').trim();
+        const email = rawEmail === 'cliente@comprador.com' ? '' : rawEmail;
+        const cpf = (r.customerDocument || r.preview?.customerDocument || '')
+          .toString()
+          .replace(/\D/g, '');
+        const name = (r.customerName || r.preview?.customerName || '').trim();
+        return { idx, orderId: r.orderId, code, link, email, cpf, name };
+      })
+      .filter((x) => Boolean(x.code));
+
+    if (enriched.length === 0) {
+      toast('Nenhuma guia gerada para exportar.', 'error');
+      return;
+    }
+
+    enriched.sort((a, b) => {
+      if (batchSortBy === 'ID_ASC') return Number(a.orderId) - Number(b.orderId);
+      if (batchSortBy === 'ID_DESC') return Number(b.orderId) - Number(a.orderId);
+      if (batchSortBy === 'EMAIL_ASC') {
+        return (a.email || a.orderId).localeCompare(b.email || b.orderId);
+      }
+      if (batchSortBy === 'NAME_ASC') {
+        return (a.name || a.orderId).localeCompare(b.name || b.orderId);
+      }
+      return a.idx - b.idx;
+    });
+
+    const header =
+      batchDeliveryFormat === 'CODE_AND_LINK'
+        ? '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento,Link de Rastreamento'
+        : '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento';
+
     const lines = [
-      '"ID do Pedido","Código de Rastreamento"',
-      ...ready.map(
-        (r) => `"${r.orderId}","${r.trackingCode || r.preview?.existingTrackingCode || ''}"`
-      )
+      header,
+      ...enriched.map((item) => {
+        const col1 =
+          batchCol1 === 'EMAIL'
+            ? item.email || item.orderId
+            : batchCol1 === 'CPF'
+              ? item.cpf || item.orderId
+              : item.orderId;
+        const col2 =
+          batchDeliveryFormat === 'LINK'
+            ? item.link
+            : batchDeliveryFormat === 'CODE_AND_LINK'
+              ? `${item.code},${item.link}`
+              : item.code;
+        return `${col1},${col2}`;
+      })
     ];
+
     const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `appmax_rastreios_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.download = `appmax_rastreios_${enriched.length}_pedidos_${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
     a.click();
+    document.body.removeChild(a);
     URL.revokeObjectURL(url);
+    toast(`CSV baixado com todos os ${enriched.length} pedido(s)!`, 'success');
   };
 
   const handleCopyLink = async (code: string) => {
@@ -1044,44 +1120,115 @@ export default function AdminAppmaxPage() {
           </div>
         )}
 
-        {/* Action Buttons */}
-        <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              disabled={batchBusy || parsedInputIds.length === 0}
-              onClick={() => runBatchOperation(true)}
-              className="h-9 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              <DownloadCloud className="w-3.5 h-3.5" />
-              Consultar Prévia ({parsedInputIds.length || 0})
-            </button>
+        {/* CSV Format, Order & Code-vs-Link Controls + Action Buttons */}
+        <div className="pt-3 border-t border-slate-100 space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                1ª Coluna do CSV (Identificar por)
+              </label>
+              <select
+                value={batchCol1}
+                onChange={(e) =>
+                  setBatchCol1(e.target.value as 'ORDER_ID' | 'EMAIL' | 'CPF')
+                }
+                className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800"
+              >
+                <option value="ORDER_ID">ID do Pedido Appmax</option>
+                <option value="EMAIL">E-mail do Cliente (ou ID se vazio)</option>
+                <option value="CPF">CPF / Documento (ou ID se vazio)</option>
+              </select>
+            </div>
 
-            <button
-              type="button"
-              disabled={batchBusy || parsedInputIds.length === 0}
-              onClick={() => runBatchOperation(false)}
-              className="h-9 inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-50"
-            >
-              <RefreshCw className={`w-3.5 h-3.5 ${batchBusy ? 'animate-spin' : ''}`} />
-              Processar &amp; Liberar na Appmax (
-              {checkedBatchOrderIds.length > 0
-                ? checkedBatchOrderIds.length
-                : parsedInputIds.length || 0}
-              )
-            </button>
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Entregar no Rastreio (Código ou Link)
+              </label>
+              <select
+                value={batchDeliveryFormat}
+                onChange={(e) =>
+                  setBatchDeliveryFormat(
+                    e.target.value as 'CODE' | 'LINK' | 'CODE_AND_LINK'
+                  )
+                }
+                className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800"
+              >
+                <option value="CODE">Somente Código (ex: ARWRYH3490)</option>
+                <option value="LINK">Somente Link (https://.../track/...)</option>
+                <option value="CODE_AND_LINK">Código + Link (2 colunas)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-slate-600 mb-1">
+                Ordem das Linhas
+              </label>
+              <select
+                value={batchSortBy}
+                onChange={(e) =>
+                  setBatchSortBy(
+                    e.target.value as
+                      | 'ORIGINAL'
+                      | 'ID_DESC'
+                      | 'ID_ASC'
+                      | 'EMAIL_ASC'
+                      | 'NAME_ASC'
+                  )
+                }
+                className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800"
+              >
+                <option value="ORIGINAL">Ordem original do CSV enviado</option>
+                <option value="ID_DESC">Por ID do Pedido (Maior → Menor)</option>
+                <option value="ID_ASC">Por ID do Pedido (Menor → Maior)</option>
+                <option value="EMAIL_ASC">Por E-mail (A → Z)</option>
+                <option value="NAME_ASC">Por Nome do Cliente (A → Z)</option>
+              </select>
+            </div>
           </div>
 
-          {batchRows.some((r) => r.ok && (r.trackingCode || r.preview?.existingTrackingCode)) && (
-            <button
-              type="button"
-              onClick={handleDownloadProcessedBatchCsv}
-              className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 px-3 text-xs font-medium cursor-pointer"
-            >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              Baixar CSV deste Lote
-            </button>
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={batchBusy || parsedInputIds.length === 0}
+                onClick={() => runBatchOperation(true)}
+                className="h-9 inline-flex items-center gap-1.5 rounded-md border border-slate-300 bg-white hover:bg-slate-50 text-slate-800 px-3.5 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <DownloadCloud className="w-3.5 h-3.5" />
+                Consultar Prévia ({parsedInputIds.length || 0})
+              </button>
+
+              <button
+                type="button"
+                disabled={batchBusy || parsedInputIds.length === 0}
+                onClick={() => runBatchOperation(false)}
+                className="h-9 inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${batchBusy ? 'animate-spin' : ''}`} />
+                Processar &amp; Liberar via API (
+                {checkedBatchOrderIds.length > 0
+                  ? checkedBatchOrderIds.length
+                  : parsedInputIds.length || 0}
+                )
+              </button>
+            </div>
+
+            {parsedInputIds.length > 0 && (
+              <button
+                type="button"
+                disabled={batchBusy}
+                onClick={handleDownloadProcessedBatchCsv}
+                className="h-9 inline-flex items-center gap-1.5 rounded-md bg-slate-900 hover:bg-slate-800 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-50"
+              >
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-400" />
+                Gerar &amp; Baixar CSV Completo (
+                {checkedBatchOrderIds.length > 0
+                  ? checkedBatchOrderIds.length
+                  : parsedInputIds.length}
+                )
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Separated Preview / Results List */}

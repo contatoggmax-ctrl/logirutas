@@ -9,6 +9,7 @@ import { normalizeCountryCode } from '@/lib/constants/countries';
 import { fetchAppmaxOrderById } from '@/lib/appmax/client';
 import {
   AppmaxBatchPresetOverrides,
+  ensureOfflineShipmentForAppmaxId,
   extractAppmaxOrderPreview,
   findMatchingShipmentForAppmaxPreview,
   importAppmaxOrderPayload
@@ -21,9 +22,16 @@ async function findOrderAcrossAccounts(
   preferredAccountId?: string
 ): Promise<
   | { found: true; account: AppmaxAccount; apiOrder: Record<string, unknown> }
-  | { found: false; error: string }
+  | { found: false; isNotFound404: boolean; error: string }
 > {
-  // If user selected a specific Appmax account tab, try it first before fanning out
+  if (accounts.length === 0) {
+    return {
+      found: false,
+      isNotFound404: true,
+      error: 'Nenhuma API Appmax conectada — guia será gerada para exportação CSV.'
+    };
+  }
+
   if (preferredAccountId && preferredAccountId !== 'ALL') {
     const preferred = accounts.find((a) => a.id === preferredAccountId);
     if (preferred) {
@@ -33,7 +41,7 @@ async function findOrderAcrossAccounts(
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
         if (!msg.toLowerCase().includes('(404)')) {
-          return { found: false, error: `${preferred.accountLabel}: ${msg}` };
+          return { found: false, isNotFound404: false, error: `${preferred.accountLabel}: ${msg}` };
         }
       }
     }
@@ -75,14 +83,15 @@ async function findOrderAcrossAccounts(
     }
 
     if (non404Errors.length > 0) {
-      return { found: false, error: non404Errors.join(' | ') };
+      return { found: false, isNotFound404: false, error: non404Errors.join(' | ') };
     }
   }
 
-  const checkedLabels = accounts.map((a) => `"${a.accountLabel}"`).join(', ');
+  const checkedLabels = accounts.map((a) => `"${a.merchantName || a.accountLabel}"`).join(', ');
   return {
     found: false,
-    error: `Não encontrado nas lojas conectadas (${checkedLabels}). Conecte o Client ID + Secret da loja deste pedido em API → Credenciais na Appmax.`
+    isNotFound404: true,
+    error: `Loja deste ID sem API conectada (${checkedLabels}) — guia criada p/ CSV`
   };
 }
 
@@ -107,12 +116,6 @@ export async function POST(req: NextRequest) {
   try {
     const allAccounts = await listAppmaxAccounts();
     const activeAccounts = allAccounts.filter((a) => a.isActive);
-    if (activeAccounts.length === 0) {
-      return NextResponse.json(
-        { error: 'Conecte ao menos uma credencial de API da Appmax (Client ID + Secret) primeiro.' },
-        { status: 400 }
-      );
-    }
 
     const body = await req.json();
     const rawIds = String(body.orderIds || '');
@@ -137,8 +140,9 @@ export async function POST(req: NextRequest) {
     const sendEmailOverride = typeof body.sendEmail === 'boolean' ? body.sendEmail : undefined;
     const pushTrackingOverride =
       typeof body.pushTracking === 'boolean' ? body.pushTracking : undefined;
+    const pushValueMode: 'CODE' | 'LINK' = body.pushValueMode === 'LINK' ? 'LINK' : 'CODE';
+    const allowOfflineFallback = body.allowOfflineFallback !== false;
 
-    // Resolve batch preset overrides (including optional inline global product creation)
     const rawPresets =
       body.presets && typeof body.presets === 'object'
         ? (body.presets as Record<string, unknown>)
@@ -146,11 +150,9 @@ export async function POST(req: NextRequest) {
 
     let createdProductId: string | null = null;
     const presetOverrides: AppmaxBatchPresetOverrides = {};
+    const db = await getDb();
 
-    if (!previewOnly && rawPresets) {
-      const db = await getDb();
-      const nowIso = new Date().toISOString();
-
+    if (rawPresets) {
       if (rawPresets.countryCode && rawPresets.countryCode !== 'AUTO') {
         presetOverrides.countryCode = normalizeCountryCode(String(rawPresets.countryCode), 'AR');
       }
@@ -169,6 +171,10 @@ export async function POST(req: NextRequest) {
       if (typeof rawPresets.applyPresetsToExisting === 'boolean') {
         presetOverrides.applyPresetsToExisting = rawPresets.applyPresetsToExisting;
       }
+    }
+
+    if (!previewOnly && rawPresets) {
+      const nowIso = new Date().toISOString();
 
       if (
         rawPresets.productId === 'NEW' &&
@@ -206,8 +212,7 @@ export async function POST(req: NextRequest) {
         presetOverrides.productId = String(rawPresets.productId).trim();
       }
 
-      // Optionally persist presets onto selected Appmax account (or all active accounts if ALL)
-      if (rawPresets.saveAsAccountDefault) {
+      if (rawPresets.saveAsAccountDefault && activeAccounts.length > 0) {
         const targetAccIds =
           preferredAccountId && preferredAccountId !== 'ALL'
             ? [preferredAccountId]
@@ -248,15 +253,127 @@ export async function POST(req: NextRequest) {
       req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || '';
     const origin = host ? `${proto}://${host}` : new URL(req.url).origin;
 
-    const batchSlice = parsedIds.slice(0, 100);
+    const fallbackAcc =
+      (preferredAccountId && preferredAccountId !== 'ALL'
+        ? activeAccounts.find((a) => a.id === preferredAccountId)
+        : null) ||
+      activeAccounts[0] ||
+      null;
 
-    const results = await mapWithConcurrency(batchSlice, 4, async (orderId) => {
+    const batchSlice = parsedIds.slice(0, 200);
+
+    const results = await mapWithConcurrency(batchSlice, 3, async (orderId) => {
       const lookup = await findOrderAcrossAccounts(activeAccounts, orderId, preferredAccountId);
+
+      // If order wasn't found via connected Appmax API token (e.g. belongs to another store in the same Appmax login)
       if (!lookup.found) {
+        // Check if this orderId already exists in our shipments DB
+        const localRes = await db.execute({
+          sql: `SELECT id, tracking_code, customer_name, customer_email, customer_document, country_code, appmax_sync_status
+                FROM shipments
+                WHERE gateway_order_id = ?
+                LIMIT 1`,
+          args: [orderId]
+        });
+
+        if (localRes.rows.length > 0) {
+          const lr = localRes.rows[0];
+          const code = String(lr.tracking_code);
+          const cName = String(lr.customer_name || `Pedido #${orderId}`);
+          const cEmail =
+            lr.customer_email && String(lr.customer_email) !== 'cliente@comprador.com'
+              ? String(lr.customer_email)
+              : '';
+          const cDoc = lr.customer_document ? String(lr.customer_document) : null;
+
+          return {
+            orderId,
+            ok: true,
+            foundInApi: false,
+            offlineFallback: true,
+            shipmentId: String(lr.id),
+            created: false,
+            linkedExisting: true,
+            trackingCode: code,
+            customerName: cName,
+            customerEmail: cEmail,
+            customerDocument: cDoc,
+            appmaxSynced: String(lr.appmax_sync_status || '') === 'SYNCED',
+            preview: {
+              orderId,
+              status: 'Já no painel',
+              shopifyOrderIdFromMeta: null,
+              customerName: cName,
+              customerEmail: cEmail,
+              customerPhone: null,
+              customerDocument: cDoc,
+              countryCode: String(lr.country_code || presetOverrides.countryCode || 'AR'),
+              addressSummary: 'Guia já existente no painel',
+              productsSummary: 'Produto vinculado',
+              alreadyImported: true,
+              existingTrackingCode: code,
+              matchReason: 'Painel',
+              appmaxSyncStatus: lr.appmax_sync_status ? String(lr.appmax_sync_status) : null
+            }
+          };
+        }
+
+        if (!allowOfflineFallback) {
+          return {
+            orderId,
+            ok: false,
+            error: lookup.error
+          };
+        }
+
+        // Guarantee 100% of CSV orders get a guide (even if from another store without API token connected!)
+        if (previewOnly) {
+          return {
+            orderId,
+            ok: true,
+            foundInApi: false,
+            offlineFallback: true,
+            customerName: `Pedido #${orderId}`,
+            customerEmail: '',
+            customerDocument: null,
+            preview: {
+              orderId,
+              status: 'Outra loja (gerar guia p/ CSV)',
+              shopifyOrderIdFromMeta: null,
+              customerName: `Pedido #${orderId}`,
+              customerEmail: '',
+              customerPhone: null,
+              customerDocument: null,
+              countryCode: presetOverrides.countryCode || fallbackAcc?.defaultCountry || 'AR',
+              addressSummary: 'Loja sem API conectada — criará guia + link p/ CSV',
+              productsSummary: 'Produto padrão escolhido',
+              alreadyImported: false,
+              existingTrackingCode: null,
+              matchReason: null,
+              appmaxSyncStatus: null
+            }
+          };
+        }
+
+        const offlineCreated = await ensureOfflineShipmentForAppmaxId(
+          orderId,
+          fallbackAcc,
+          presetOverrides
+        );
         return {
           orderId,
-          ok: false,
-          error: lookup.error
+          ok: true,
+          foundInApi: false,
+          offlineFallback: true,
+          shipmentId: offlineCreated.shipmentId,
+          created: offlineCreated.created,
+          linkedExisting: offlineCreated.linkedExisting,
+          trackingCode: offlineCreated.trackingCode,
+          customerName: offlineCreated.customerName,
+          customerEmail: offlineCreated.customerEmail,
+          customerDocument: offlineCreated.customerDocument,
+          emailSent: false,
+          appmaxSynced: offlineCreated.appmaxSynced
         };
       }
 
@@ -265,16 +382,19 @@ export async function POST(req: NextRequest) {
       if (previewOnly) {
         const preview = extractAppmaxOrderPreview(
           apiOrder,
-          (rawPresets?.countryCode && rawPresets.countryCode !== 'AUTO'
-            ? normalizeCountryCode(String(rawPresets.countryCode), account.defaultCountry)
-            : account.defaultCountry)
+          presetOverrides.countryCode || account.defaultCountry
         );
         const match = await findMatchingShipmentForAppmaxPreview(preview);
         return {
           orderId,
           ok: true,
+          foundInApi: true,
           matchedAccountId: account.id,
-          matchedStoreLabel: account.accountLabel,
+          matchedStoreLabel: account.merchantName || account.accountLabel,
+          customerName: preview.customerName,
+          customerEmail:
+            preview.customerEmail !== 'cliente@comprador.com' ? preview.customerEmail : '',
+          customerDocument: preview.customerDocument,
           preview: {
             ...preview,
             ...match
@@ -289,27 +409,58 @@ export async function POST(req: NextRequest) {
             sendEmailOverride !== undefined ? sendEmailOverride : account.autoSendEmail,
           forcePushTracking:
             pushTrackingOverride !== undefined ? pushTrackingOverride : account.autoPushTracking,
+          pushValueMode,
           presetOverrides
         });
         return {
           orderId,
           ok: true,
+          foundInApi: true,
           matchedAccountId: account.id,
-          matchedStoreLabel: account.accountLabel,
+          matchedStoreLabel: account.merchantName || account.accountLabel,
           shipmentId: imported.shipmentId,
           created: imported.created,
           linkedExisting: imported.linkedExisting,
           trackingCode: imported.trackingCode,
+          customerName: imported.customerName,
+          customerEmail:
+            imported.customerEmail !== 'cliente@comprador.com' ? imported.customerEmail : '',
+          customerDocument: imported.customerDocument,
           emailSent: imported.emailSent,
           appmaxSynced: imported.appmaxSynced,
           error: imported.appmaxError
         };
       } catch (err) {
+        // Even if API push/import hit an unexpected error, still ensure a local guide exists so the CSV never misses a row!
+        if (allowOfflineFallback) {
+          const fallbackGuide = await ensureOfflineShipmentForAppmaxId(
+            orderId,
+            account,
+            presetOverrides
+          );
+          return {
+            orderId,
+            ok: true,
+            foundInApi: true,
+            matchedAccountId: account.id,
+            matchedStoreLabel: account.merchantName || account.accountLabel,
+            shipmentId: fallbackGuide.shipmentId,
+            created: fallbackGuide.created,
+            linkedExisting: fallbackGuide.linkedExisting,
+            trackingCode: fallbackGuide.trackingCode,
+            customerName: fallbackGuide.customerName,
+            customerEmail: fallbackGuide.customerEmail,
+            customerDocument: fallbackGuide.customerDocument,
+            emailSent: false,
+            appmaxSynced: false,
+            error: err instanceof Error ? err.message : 'Guia gerada localmente'
+          };
+        }
         return {
           orderId,
           ok: false,
           matchedAccountId: account.id,
-          matchedStoreLabel: account.accountLabel,
+          matchedStoreLabel: account.merchantName || account.accountLabel,
           error: err instanceof Error ? err.message : 'Erro ao sincronizar pedido via API Appmax.'
         };
       }
@@ -321,6 +472,7 @@ export async function POST(req: NextRequest) {
       createdProductId,
       total: results.length,
       foundCount: results.filter((r) => r.ok).length,
+      apiFoundCount: results.filter((r) => r.ok && 'foundInApi' in r && r.foundInApi).length,
       importedCount: results.filter((r) => r.ok && 'created' in r && r.created).length,
       linkedCount: results.filter((r) => r.ok && 'linkedExisting' in r && r.linkedExisting).length,
       syncedCount: results.filter((r) => r.ok && 'appmaxSynced' in r && r.appmaxSynced).length,

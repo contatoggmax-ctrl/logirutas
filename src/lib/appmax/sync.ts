@@ -266,6 +266,20 @@ export interface AppmaxBatchPresetOverrides {
   applyPresetsToExisting?: boolean;
 }
 
+export function resolvePublicTrackingLink(
+  trackingCode: string,
+  publicBaseUrl?: string | null,
+  fallbackOrigin?: string
+): string {
+  const cfg = (publicBaseUrl || '').trim();
+  const origin = (fallbackOrigin || '').trim();
+  const base =
+    cfg === 'https://logirutas.com' && origin.includes('.vercel.app')
+      ? origin
+      : cfg || origin || 'https://logirutas.vercel.app';
+  return `${base.replace(/\/$/, '')}/track/${encodeURIComponent(trackingCode)}`;
+}
+
 export async function importAppmaxOrderPayload(
   account: AppmaxAccount,
   rawData: Record<string, unknown>,
@@ -273,6 +287,7 @@ export async function importAppmaxOrderPayload(
     fallbackOrigin?: string;
     forceSendEmail?: boolean;
     forcePushTracking?: boolean;
+    pushValueMode?: 'CODE' | 'LINK';
     presetOverrides?: AppmaxBatchPresetOverrides;
   }
 ): Promise<{
@@ -281,6 +296,9 @@ export async function importAppmaxOrderPayload(
   shipmentId: string;
   trackingCode: string;
   orderId: string;
+  customerName: string;
+  customerEmail: string;
+  customerDocument: string | null;
   emailSent: boolean;
   appmaxSynced: boolean;
   appmaxError?: string;
@@ -369,7 +387,7 @@ export async function importAppmaxOrderPayload(
   let existingRow: Record<string, unknown> | null = null;
 
   const byGw = await db.execute({
-    sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status
+    sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status, customer_name, customer_email, customer_document
           FROM shipments
           WHERE gateway_order_id = ?
           LIMIT 1`,
@@ -381,7 +399,7 @@ export async function importAppmaxOrderPayload(
 
   if (!existingRow && shopifyOrderIdFromMeta) {
     const byShopId = await db.execute({
-      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status
+      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status, customer_name, customer_email, customer_document
             FROM shipments
             WHERE shopify_order_id = ?
             LIMIT 1`,
@@ -394,7 +412,7 @@ export async function importAppmaxOrderPayload(
 
   if (!existingRow && customerEmail && customerEmail !== 'cliente@comprador.com') {
     const byEmail = await db.execute({
-      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status
+      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status, customer_name, customer_email, customer_document
             FROM shipments
             WHERE LOWER(customer_email) = ?
               AND (gateway_order_id IS NULL OR gateway_order_id = '')
@@ -410,7 +428,7 @@ export async function importAppmaxOrderPayload(
 
   if (!existingRow && customerDocument) {
     const byDoc = await db.execute({
-      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status
+      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status, customer_name, customer_email, customer_document
             FROM shipments
             WHERE customer_document = ?
               AND (gateway_order_id IS NULL OR gateway_order_id = '')
@@ -508,8 +526,12 @@ export async function importAppmaxOrderPayload(
 
     if (shouldPush && (!appmaxSynced || options?.forcePushTracking)) {
       const settings = await getPortalSettings();
+      const valueToSend =
+        options?.pushValueMode === 'LINK'
+          ? resolvePublicTrackingLink(existingCode, settings.publicBaseUrl, options?.fallbackOrigin)
+          : existingCode;
       try {
-        await pushTrackingCodeToAppmax(account, orderId, existingCode, settings.brandName);
+        await pushTrackingCodeToAppmax(account, orderId, valueToSend, settings.brandName);
         appmaxSynced = true;
         await db.execute({
           sql: `UPDATE shipments
@@ -528,12 +550,27 @@ export async function importAppmaxOrderPayload(
       }
     }
 
+    const finalName =
+      customerName !== 'Cliente Appmax'
+        ? customerName
+        : String(existingRow.customer_name || customerName);
+    const finalEmail =
+      customerEmail !== 'cliente@comprador.com'
+        ? customerEmail
+        : String(existingRow.customer_email || customerEmail);
+    const finalDoc =
+      customerDocument ||
+      (existingRow.customer_document ? String(existingRow.customer_document) : null);
+
     return {
       created: false,
       linkedExisting: true,
       shipmentId: existingId,
       trackingCode: existingCode,
       orderId,
+      customerName: finalName,
+      customerEmail: finalEmail,
+      customerDocument: finalDoc,
       emailSent: false,
       appmaxSynced,
       appmaxError
@@ -761,8 +798,12 @@ export async function importAppmaxOrderPayload(
   let appmaxError: string | undefined;
 
   if (shouldPush) {
+    const valueToSend =
+      options?.pushValueMode === 'LINK'
+        ? resolvePublicTrackingLink(trackingCode, settings.publicBaseUrl, options?.fallbackOrigin)
+        : trackingCode;
     try {
-      await pushTrackingCodeToAppmax(account, orderId, trackingCode, settings.brandName);
+      await pushTrackingCodeToAppmax(account, orderId, valueToSend, settings.brandName);
       appmaxSynced = true;
       await db.execute({
         sql: `UPDATE shipments
@@ -791,9 +832,179 @@ export async function importAppmaxOrderPayload(
     shipmentId,
     trackingCode,
     orderId,
+    customerName,
+    customerEmail,
+    customerDocument,
     emailSent,
     appmaxSynced,
     appmaxError
+  };
+}
+
+export async function ensureOfflineShipmentForAppmaxId(
+  rawOrderId: string,
+  fallbackAccount: AppmaxAccount | null,
+  presetOverrides?: AppmaxBatchPresetOverrides
+): Promise<{
+  created: boolean;
+  linkedExisting?: boolean;
+  shipmentId: string;
+  trackingCode: string;
+  orderId: string;
+  customerName: string;
+  customerEmail: string;
+  customerDocument: string | null;
+  appmaxSynced: boolean;
+}> {
+  const db = await getDb();
+  const orderId = String(rawOrderId).trim().replace(/^#/, '');
+
+  const existingRes = await db.execute({
+    sql: `SELECT id, tracking_code, customer_name, customer_email, customer_document, appmax_sync_status
+          FROM shipments
+          WHERE gateway_order_id = ?
+          LIMIT 1`,
+    args: [orderId]
+  });
+
+  if (existingRes.rows.length > 0) {
+    const r = existingRes.rows[0];
+    return {
+      created: false,
+      linkedExisting: true,
+      shipmentId: String(r.id),
+      trackingCode: String(r.tracking_code),
+      orderId,
+      customerName: String(r.customer_name || `Pedido #${orderId}`),
+      customerEmail: String(r.customer_email || ''),
+      customerDocument: r.customer_document ? String(r.customer_document) : null,
+      appmaxSynced: String(r.appmax_sync_status || '') === 'SYNCED'
+    };
+  }
+
+  const countryCode: CountryCode =
+    presetOverrides?.countryCode || fallbackAccount?.defaultCountry || 'AR';
+  const trackingCode = await generateUniqueTrackingCode(countryCode);
+  const shippingModelId =
+    presetOverrides?.shippingModelId ||
+    fallbackAccount?.defaultShippingModelId ||
+    'sla-express-24-48';
+  const model = (await getShippingModelById(shippingModelId)) || {
+    unit: 'hours' as const,
+    minValue: 24,
+    maxValue: 48,
+    partnerHandoffDefault: false,
+    absentRetryDefault: false
+  };
+
+  const nowIso = new Date().toISOString();
+  const partnerHandoffEnabled =
+    presetOverrides?.partnerHandoffEnabled !== undefined
+      ? presetOverrides.partnerHandoffEnabled
+      : Boolean(fallbackAccount?.defaultPartnerHandoff || model.partnerHandoffDefault);
+  const absentRetryEnabled =
+    presetOverrides?.absentRetryEnabled !== undefined
+      ? presetOverrides.absentRetryEnabled
+      : Boolean(fallbackAccount?.defaultAbsentRetry || model.absentRetryDefault);
+  const { estimatedMin, estimatedMax } = calculateEstimatedDelivery(nowIso, model, {
+    partnerHandoffEnabled,
+    absentRetryEnabled
+  });
+
+  const shipmentId = createUuid();
+  const orderNumberLabel = `#${orderId}`;
+  const customerName = `Pedido Appmax #${orderId}`;
+  const customerEmail = 'cliente@comprador.com';
+
+  await db.execute({
+    sql: `INSERT INTO shipments (
+      id, tracking_code, country_code, shopify_store_id, shopify_order_id, shopify_order_number,
+      shopify_sync_status, shopify_sync_error, shopify_fulfillment_id,
+      appmax_account_id, appmax_sync_status, appmax_sync_error,
+      customer_name, customer_email, customer_phone, customer_document, gateway_order_id,
+      address_line1, address_line2, neighborhood, city, state, postal_code,
+      shipping_model_id, current_status, auto_progression, partner_handoff_enabled, absent_retry_enabled,
+      estimated_min, estimated_max, internal_notes, created_at, updated_at, delivered_at
+    ) VALUES (?, ?, ?, NULL, NULL, ?, 'MANUAL', NULL, NULL, ?, 'PENDING', NULL, ?, ?, NULL, NULL, ?, 'Dirección confirmada en pedido', NULL, 'Centro', 'Capital', ?, NULL, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+    args: [
+      shipmentId,
+      trackingCode,
+      countryCode,
+      orderNumberLabel,
+      fallbackAccount?.id || null,
+      customerName,
+      customerEmail,
+      orderId,
+      countryCode,
+      shippingModelId,
+      partnerHandoffEnabled ? 1 : 0,
+      absentRetryEnabled ? 1 : 0,
+      estimatedMin,
+      estimatedMax,
+      `Guia gerada em lote para o pedido Appmax ${orderNumberLabel}.`,
+      nowIso,
+      nowIso
+    ]
+  });
+
+  const targetProdId =
+    presetOverrides?.productId !== undefined
+      ? presetOverrides.productId
+      : fallbackAccount?.defaultProductId;
+  const presetProduct = targetProdId ? await getProductById(targetProdId) : null;
+  const effectiveVariant =
+    presetOverrides?.variantLabel !== undefined
+      ? presetOverrides.variantLabel
+      : fallbackAccount?.defaultVariantLabel;
+
+  if (presetProduct) {
+    await db.execute({
+      sql: `INSERT INTO shipment_items (
+        id, shipment_id, product_id, product_name_es_snapshot, product_image_snapshot, variant_label, quantity
+      ) VALUES (?, ?, ?, ?, ?, ?, 1)`,
+      args: [
+        createUuid(),
+        shipmentId,
+        presetProduct.id,
+        presetProduct.nameEs,
+        presetProduct.imageUrl,
+        effectiveVariant || presetProduct.variants[0] || null
+      ]
+    });
+  } else {
+    await db.execute({
+      sql: `INSERT INTO shipment_items (
+        id, shipment_id, product_id, product_name_es_snapshot, product_image_snapshot, variant_label, quantity
+      ) VALUES (?, ?, NULL, 'Producto de Pedido Online', NULL, NULL, 1)`,
+      args: [createUuid(), shipmentId]
+    });
+  }
+
+  const tpl = buildStatusTemplateEs('PREPARING', {
+    countryCode,
+    city: 'Capital',
+    state: countryCode,
+    neighborhood: 'Centro'
+  });
+
+  await db.execute({
+    sql: `INSERT INTO tracking_events (
+      id, shipment_id, status_code, title_es, description_es, location_label, source, occurred_at, created_at
+    ) VALUES (?, ?, 'PREPARING', ?, ?, ?, 'SYSTEM', ?, ?)`,
+    args: [createUuid(), shipmentId, tpl.titleEs, tpl.descriptionEs, tpl.locationLabel, nowIso, nowIso]
+  });
+
+  await scheduleHybridAutoEvents(shipmentId, nowIso);
+
+  return {
+    created: true,
+    shipmentId,
+    trackingCode,
+    orderId,
+    customerName,
+    customerEmail: '',
+    customerDocument: null,
+    appmaxSynced: false
   };
 }
 

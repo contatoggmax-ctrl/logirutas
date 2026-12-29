@@ -141,9 +141,15 @@ export async function appmaxApiFetch<T = unknown>(
     res = await doRequest(token);
   }
 
-  // Handle Appmax 100 req/min rate limit gracefully during 70+ order batch processing
-  for (let attempt = 1; res.status === 429 && attempt <= 3; attempt++) {
-    await new Promise((r) => setTimeout(r, 1500 * attempt));
+  // Handle Appmax 100 req/min rate limit gracefully during 80-500+ order batch processing
+  const retryDelaysMs = [3000, 6000, 10000, 15000, 15000, 15000];
+  for (let attempt = 0; res.status === 429 && attempt < retryDelaysMs.length; attempt++) {
+    const retryAfterHeader = Number(res.headers.get('retry-after') || '0');
+    const waitMs =
+      Number.isFinite(retryAfterHeader) && retryAfterHeader > 0
+        ? Math.min(retryAfterHeader * 1000 + 500, 30000)
+        : retryDelaysMs[attempt];
+    await new Promise((r) => setTimeout(r, waitMs));
     res = await doRequest(token);
   }
 

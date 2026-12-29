@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
-import { getPortalSettings, getShopifyStoreById, listShopifyStores } from '@/lib/db/queries';
+import {
+  getPortalSettings,
+  getShopifyStoreById,
+  listAppmaxAccounts,
+  listShopifyStores
+} from '@/lib/db/queries';
 import { isDemoToken, shopifyAdminFetch } from '@/lib/shopify/client';
+import { ensureOfflineShipmentForAppmaxId } from '@/lib/appmax/sync';
 import { ShopifyStore } from '@/lib/types';
 import {
   ALL_EXPORT_COLUMN_KEYS,
@@ -12,6 +18,14 @@ import {
 
 type MatchKey = 'EMAIL' | 'ORDER_ID' | 'SHOPIFY_ID' | 'CPF' | 'FULL_EXCEL' | 'CUSTOM';
 type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY';
+type TrackingFormat = 'CODE' | 'LINK' | 'CODE_AND_LINK';
+type SortBy =
+  | 'NEWEST'
+  | 'OLDEST'
+  | 'ORDER_ID_ASC'
+  | 'ORDER_ID_DESC'
+  | 'EMAIL_ASC'
+  | 'NAME_ASC';
 
 function escapeCsvCell(val: string, delimiter: string): string {
   if (val.includes(delimiter) || val.includes('"') || val.includes('\n') || val.includes('\r')) {
@@ -23,27 +37,19 @@ function escapeCsvCell(val: string, delimiter: string): string {
 const OFFICIAL_APPMAX_HEADER =
   '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento';
 
-function getAppmaxHeaderForKey(): string {
-  return OFFICIAL_APPMAX_HEADER;
-}
-
 function appendStoreFilterClauses(
   shopifyStoreId: string,
   clauses: string[],
   args: (string | number)[]
 ) {
+  clauses.push("s.id NOT LIKE 'ship-demo-%'");
   if (shopifyStoreId === 'MANUAL') {
     clauses.push('s.shopify_store_id IS NULL');
-    clauses.push("s.id NOT LIKE 'ship-demo-%'");
   } else if (shopifyStoreId && shopifyStoreId !== 'ALL') {
     clauses.push('s.shopify_store_id = ?');
     args.push(shopifyStoreId);
   } else {
-    // Geral (ALL): combine all real connected stores + real manual shipments, excluding seeded demo stores/shipments
-    clauses.push("s.id NOT LIKE 'ship-demo-%'");
-    clauses.push(
-      "(s.shopify_store_id IS NULL OR (st.access_token IS NOT NULL AND st.access_token NOT LIKE 'shpat_demo%' AND st.access_token != 'PENDING_OAUTH'))"
-    );
+    clauses.push("(s.shopify_store_id IS NULL OR st.access_token IS NULL OR st.access_token NOT LIKE 'shpat_demo%')");
   }
 }
 
@@ -98,17 +104,6 @@ async function scanStoreOrdersForAppmaxIds(
     return candidateOrders;
   }
 
-  const restOrders = await shopifyAdminFetch<{ orders?: Array<Record<string, unknown>> }>(
-    store,
-    '/orders.json?status=any&limit=150'
-  ).catch(() => null);
-  for (const ord of restOrders?.orders || []) {
-    candidateOrders.push({
-      shopifyOrderId: String(ord.id || ''),
-      rawJson: JSON.stringify(ord)
-    });
-  }
-
   return candidateOrders;
 }
 
@@ -117,14 +112,34 @@ export async function POST(req: NextRequest) {
     const body = await req.json();
     const db = await getDb();
 
-    // Special Action: Match uploaded Appmax template IDs (e.g. 135457782) against 1 store OR all connected stores (Geral)
+    const settings = await getPortalSettings();
+    const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
+    const host =
+      req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || '';
+    const origin = host ? `${proto}://${host}` : new URL(req.url).origin;
+    const base =
+      settings.publicBaseUrl === 'https://logirutas.com' && origin.includes('.vercel.app')
+        ? origin
+        : (settings.publicBaseUrl || origin).replace(/\/$/, '');
+
+    // Action: Match uploaded Appmax template IDs & auto-generate missing guides so 100% of uploaded rows have a real code + link!
     if (body.action === 'MATCH_APPMAX_IDS') {
       const appmaxIds: string[] = Array.isArray(body.appmaxIds)
-        ? body.appmaxIds
-            .map((x: unknown) => String(x || '').trim().replace(/^"|"$/g, ''))
-            .filter((x: string) => /^[0-9A-Za-z_-]+$/.test(x) && !x.toLowerCase().includes('pedido'))
+        ? Array.from(
+            new Set(
+              body.appmaxIds
+                .map((x: unknown) => String(x || '').trim().replace(/^"|"$/g, '').replace(/^#/, ''))
+                .filter(
+                  (x: string) =>
+                    /^[0-9A-Za-z_-]+$/.test(x) &&
+                    !x.toLowerCase().includes('pedido') &&
+                    x.toLowerCase() !== 'id'
+                )
+            )
+          )
         : [];
       const shopifyStoreId: string = body.shopifyStoreId ? String(body.shopifyStoreId).trim() : 'ALL';
+      const autoGenerateMissing = body.autoGenerateMissing !== false;
 
       const matchClauses: string[] = [];
       const matchArgs: (string | number)[] = [];
@@ -135,12 +150,12 @@ export async function POST(req: NextRequest) {
         db.execute({
           sql: `SELECT s.id, s.tracking_code, s.shopify_store_id, st.store_label AS shopify_store_label,
                        s.shopify_order_id, s.shopify_order_number,
-                       s.customer_name, s.customer_email, s.gateway_order_id, s.internal_notes, s.created_at
+                       s.customer_name, s.customer_email, s.customer_document, s.gateway_order_id, s.created_at
                 FROM shipments s
                 LEFT JOIN shopify_stores st ON st.id = s.shopify_store_id
                 ${storeFilterSql}
                 ORDER BY s.created_at DESC
-                LIMIT 1000`,
+                LIMIT 2000`,
           args: matchArgs
         });
 
@@ -194,6 +209,29 @@ export async function POST(req: NextRequest) {
           }
 
           shipRes = await queryLocalShipments();
+          for (const r of shipRes.rows) {
+            const gw = r.gateway_order_id ? String(r.gateway_order_id).trim() : '';
+            const code = String(r.tracking_code || '').trim();
+            if (gw && code && appmaxIds.includes(gw)) {
+              matchedMap[gw] = code;
+            }
+          }
+        }
+      }
+
+      // Guarantee 100% of uploaded Appmax IDs (e.g. all 82 rows) have a real tracking guide in DB!
+      let autoGeneratedCount = 0;
+      if (autoGenerateMissing) {
+        const activeAppmax = (await listAppmaxAccounts()).find((a) => a.isActive) || null;
+        for (const aid of appmaxIds) {
+          if (!matchedMap[aid]) {
+            const created = await ensureOfflineShipmentForAppmaxId(aid, activeAppmax);
+            matchedMap[aid] = created.trackingCode;
+            if (created.created) autoGeneratedCount++;
+          }
+        }
+        if (autoGeneratedCount > 0) {
+          shipRes = await queryLocalShipments();
         }
       }
 
@@ -203,14 +241,17 @@ export async function POST(req: NextRequest) {
         if (gw && code && appmaxIds.includes(gw)) {
           matchedMap[gw] = code;
         }
+        const rawEmail = String(r.customer_email || '').trim();
         return {
           id: String(r.id),
           trackingCode: code,
+          trackingLink: code ? `${base}/track/${code}` : '',
           shopifyStoreId: r.shopify_store_id ? String(r.shopify_store_id) : null,
-          shopifyStoreLabel: r.shopify_store_label ? String(r.shopify_store_label) : 'Manual',
+          shopifyStoreLabel: r.shopify_store_label ? String(r.shopify_store_label) : 'Appmax / Manual',
           shopifyOrderNumber: r.shopify_order_number ? String(r.shopify_order_number) : '',
           customerName: String(r.customer_name || ''),
-          customerEmail: String(r.customer_email || ''),
+          customerEmail: rawEmail === 'cliente@comprador.com' ? '' : rawEmail,
+          customerDocument: r.customer_document ? String(r.customer_document).replace(/\D/g, '') : '',
           gatewayOrderId: gw || null,
           createdAt: String(r.created_at || '')
         };
@@ -218,12 +259,16 @@ export async function POST(req: NextRequest) {
 
       return NextResponse.json({
         ok: true,
+        baseUrl: base,
+        autoGeneratedCount,
         matchedMap,
         shipments: shipmentsList
       });
     }
 
-    const matchKey: MatchKey = body.matchKey || 'EMAIL';
+    const matchKey: MatchKey = body.matchKey || 'ORDER_ID';
+    const trackingFormat: TrackingFormat = body.trackingFormat || 'CODE';
+    const sortBy: SortBy = body.sortBy || 'NEWEST';
     const scope: ExportScope = body.scope || 'ALL';
     const includeHeader: boolean = body.includeHeader !== false;
     const shopifyStoreId: string = body.shopifyStoreId ? String(body.shopifyStoreId).trim() : 'ALL';
@@ -231,15 +276,6 @@ export async function POST(req: NextRequest) {
     const selectedIds: string[] = Array.isArray(body.shipmentIds)
       ? body.shipmentIds.map((x: unknown) => String(x))
       : [];
-
-    const settings = await getPortalSettings();
-    const proto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim() || 'https';
-    const host = req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || '';
-    const origin = host ? `${proto}://${host}` : new URL(req.url).origin;
-    const base =
-      settings.publicBaseUrl === 'https://logirutas.com' && origin.includes('.vercel.app')
-        ? origin
-        : (settings.publicBaseUrl || origin).replace(/\/$/, '');
 
     const clauses: string[] = [];
     const args: (string | number)[] = [];
@@ -294,6 +330,33 @@ export async function POST(req: NextRequest) {
       args
     });
 
+    // Apply requested sorting
+    const sortedRows = [...res.rows].sort((a, b) => {
+      if (sortBy === 'OLDEST') {
+        return String(a.created_at || '').localeCompare(String(b.created_at || ''));
+      }
+      if (sortBy === 'ORDER_ID_ASC' || sortBy === 'ORDER_ID_DESC') {
+        const idA = String(a.gateway_order_id || a.shopify_order_number || a.shopify_order_id || '')
+          .replace(/\D/g, '');
+        const idB = String(b.gateway_order_id || b.shopify_order_number || b.shopify_order_id || '')
+          .replace(/\D/g, '');
+        const numA = idA ? Number(idA) : 0;
+        const numB = idB ? Number(idB) : 0;
+        return sortBy === 'ORDER_ID_ASC' ? numA - numB : numB - numA;
+      }
+      if (sortBy === 'EMAIL_ASC') {
+        return String(a.customer_email || '')
+          .toLowerCase()
+          .localeCompare(String(b.customer_email || '').toLowerCase());
+      }
+      if (sortBy === 'NAME_ASC') {
+        return String(a.customer_name || '')
+          .toLowerCase()
+          .localeCompare(String(b.customer_name || '').toLowerCase());
+      }
+      return String(b.created_at || '').localeCompare(String(a.created_at || ''));
+    });
+
     const storeObj =
       shopifyStoreId && shopifyStoreId !== 'ALL' && shopifyStoreId !== 'MANUAL'
         ? await getShopifyStoreById(shopifyStoreId)
@@ -320,7 +383,7 @@ export async function POST(req: NextRequest) {
       const breakdownMap = new Map<string, number>();
       let dataCount = 0;
 
-      for (const r of res.rows) {
+      for (const r of sortedRows) {
         const code = String(r.tracking_code || '').trim();
         if (!code && chosenColumns.includes('trackingCode')) {
           skippedCount++;
@@ -328,21 +391,22 @@ export async function POST(req: NextRequest) {
         }
         const orderLabel = String(
           r.gateway_order_id || r.shopify_order_number || r.shopify_order_id || 'MANUAL'
-        );
+        ).replace(/^#/, '');
         const cpfDigits = String(r.customer_document || '').replace(/\D/g, '');
         const cityState = [r.city, r.state].filter(Boolean).map(String).join(' - ');
         const addressFull = [r.address_line1, r.address_line2, r.neighborhood, r.postal_code]
           .filter(Boolean)
           .map(String)
           .join(', ');
-        const storeLabelName = r.shopify_store_label ? String(r.shopify_store_label) : 'Manual';
+        const storeLabelName = r.shopify_store_label ? String(r.shopify_store_label) : 'Appmax / Manual';
+        const rawEmail = String(r.customer_email || '');
 
         const cellByKey: Record<ExportColumnKey, string> = {
           orderId: orderLabel,
           gatewayOrderId: String(r.gateway_order_id || ''),
           shopifyOrderId: String(r.shopify_order_id || ''),
           customerName: String(r.customer_name || ''),
-          customerEmail: String(r.customer_email || ''),
+          customerEmail: rawEmail === 'cliente@comprador.com' ? '' : rawEmail,
           customerPhone: String(r.customer_phone || ''),
           customerDocument: cpfDigits || String(r.customer_document || ''),
           trackingCode: code,
@@ -384,16 +448,17 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Appmax International Tracking Import Format: 2 columns, max 5,000 rows per file
+    // Standard 2-Column (or 3-Column if CODE_AND_LINK) Export
     const seenKeys = new Set<string>();
     const breakdownMap = new Map<string, number>();
 
-    for (const r of res.rows) {
+    for (const r of sortedRows) {
       const code = String(r.tracking_code || '').trim().replace(/\s+/g, '');
       if (!code) {
         skippedCount++;
         continue;
       }
+      const link = `${base}/track/${code}`;
 
       let keyVal = '';
       if (matchKey === 'EMAIL') {
@@ -416,9 +481,7 @@ export async function POST(req: NextRequest) {
         }
         keyVal = rawOrd;
       } else if (matchKey === 'SHOPIFY_ID') {
-        const rawSid = String(r.shopify_order_id || '')
-          .trim()
-          .replace(/\s+/g, '');
+        const rawSid = String(r.shopify_order_id || '').trim().replace(/\s+/g, '');
         if (!rawSid) {
           skippedCount++;
           continue;
@@ -441,14 +504,21 @@ export async function POST(req: NextRequest) {
         keyVal = digits;
       }
 
-      const dedupPair = `${keyVal},${code}`;
+      const secondCol =
+        trackingFormat === 'LINK'
+          ? link
+          : trackingFormat === 'CODE_AND_LINK'
+            ? `${code},${link}`
+            : code;
+
+      const dedupPair = `${keyVal},${secondCol}`;
       if (seenKeys.has(dedupPair)) continue;
       seenKeys.add(dedupPair);
 
-      const storeLabelName = r.shopify_store_label ? String(r.shopify_store_label) : 'Manual';
+      const storeLabelName = r.shopify_store_label ? String(r.shopify_store_label) : 'Appmax / Manual';
       breakdownMap.set(storeLabelName, (breakdownMap.get(storeLabelName) || 0) + 1);
 
-      lines.push(`${keyVal},${code}`);
+      lines.push(`${keyVal},${secondCol}`);
     }
 
     const storeBreakdown = Array.from(breakdownMap.entries()).map(([label, count]) => ({
@@ -457,7 +527,11 @@ export async function POST(req: NextRequest) {
     }));
 
     const MAX_APPMAX_ROWS = 5000;
-    const headerLine = includeHeader ? getAppmaxHeaderForKey() : null;
+    const headerLine = includeHeader
+      ? trackingFormat === 'CODE_AND_LINK'
+        ? '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento,Link de Rastreamento'
+        : OFFICIAL_APPMAX_HEADER
+      : null;
     const chunks: Array<{ filename: string; lineCount: number; csvContent: string }> = [];
     const keySlug = matchKey.toLowerCase();
 
