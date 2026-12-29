@@ -59,6 +59,88 @@ function inferLatamCountry(
   return fallback;
 }
 
+export function extractAppmaxOrderPreview(
+  rawData: Record<string, unknown>,
+  fallbackCountry: CountryCode = 'AR'
+) {
+  const orderId = pickStr(rawData.id, rawData.order_id, rawData.code);
+  const status = pickStr(rawData.status, rawData.order_status) || 'desconhecido';
+  const customerObj =
+    rawData.customer && typeof rawData.customer === 'object'
+      ? (rawData.customer as Record<string, unknown>)
+      : {};
+  const addressObj =
+    (rawData.customer_address && typeof rawData.customer_address === 'object'
+      ? (rawData.customer_address as Record<string, unknown>)
+      : null) ||
+    (rawData.address && typeof rawData.address === 'object'
+      ? (rawData.address as Record<string, unknown>)
+      : null) ||
+    (customerObj.address && typeof customerObj.address === 'object'
+      ? (customerObj.address as Record<string, unknown>)
+      : null) ||
+    {};
+
+  const customerName =
+    pickStr(
+      customerObj.full_name,
+      customerObj.fullname,
+      customerObj.name,
+      [customerObj.firstname || customerObj.first_name, customerObj.lastname || customerObj.last_name]
+        .filter(Boolean)
+        .join(' '),
+      rawData.customer_name
+    ) || 'Cliente Appmax';
+  const customerEmail = (
+    pickStr(customerObj.email, rawData.customer_email, rawData.email) || 'cliente@comprador.com'
+  ).toLowerCase();
+  const customerPhone =
+    pickStr(customerObj.telephone, customerObj.phone, rawData.customer_telephone, rawData.phone) ||
+    null;
+  const rawDoc = pickStr(
+    customerObj.document_number,
+    customerObj.cpf,
+    customerObj.document,
+    rawData.document_number,
+    rawData.cpf
+  );
+  const customerDocument = rawDoc ? rawDoc.replace(/\D/g, '') || rawDoc : null;
+
+  const street = pickStr(addressObj.street, addressObj.address_street, addressObj.line_1, rawData.street);
+  const num = pickStr(addressObj.street_number, addressObj.number, rawData.number);
+  const city = pickStr(addressObj.city, addressObj.address_city, rawData.city) || 'Capital';
+  const state = pickStr(addressObj.state, addressObj.uf, rawData.state, rawData.uf) || fallbackCountry;
+  const postcode = pickStr(addressObj.postcode, addressObj.zip_code, rawData.postcode);
+  const rawCountry = pickStr(addressObj.country, rawData.country);
+  const countryCode = inferLatamCountry(rawCountry, `${city} ${state}`, customerPhone || '', fallbackCountry);
+
+  const rawProducts = Array.isArray(rawData.products)
+    ? (rawData.products as Array<Record<string, unknown>>)
+    : Array.isArray(rawData.bundles)
+      ? (rawData.bundles as Array<Record<string, unknown>>)
+      : [];
+  const productsSummary =
+    rawProducts
+      .map((p) => `${Math.max(1, Number(p.qty || p.quantity || 1))}x ${pickStr(p.name, p.title) || 'Produto'}`)
+      .join(' | ') || 'Produto padrão';
+
+  const addressSummary = [street ? (num ? `${street}, ${num}` : street) : '', `${city}/${state}`, postcode ? `CP: ${postcode}` : '']
+    .filter(Boolean)
+    .join(' — ');
+
+  return {
+    orderId,
+    status,
+    customerName,
+    customerEmail,
+    customerPhone,
+    customerDocument,
+    countryCode,
+    addressSummary,
+    productsSummary
+  };
+}
+
 export async function importAppmaxOrderPayload(
   account: AppmaxAccount,
   rawData: Record<string, unknown>,

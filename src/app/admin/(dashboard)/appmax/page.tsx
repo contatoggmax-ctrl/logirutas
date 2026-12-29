@@ -58,6 +58,19 @@ export default function AdminAppmaxPage() {
         emailSent?: boolean;
         appmaxSynced?: boolean;
         error?: string;
+        preview?: {
+          orderId: string;
+          status: string;
+          customerName: string;
+          customerEmail: string;
+          customerPhone: string | null;
+          customerDocument: string | null;
+          countryCode: string;
+          addressSummary: string;
+          productsSummary: string;
+          alreadyImported: boolean;
+          existingTrackingCode: string | null;
+        };
       }>
     >
   >({});
@@ -192,7 +205,7 @@ export default function AdminAppmaxPage() {
     }
   };
 
-  const handleImportByIds = async (acc: AppmaxAccount) => {
+  const handleImportByIds = async (acc: AppmaxAccount, previewOnly: boolean) => {
     const raw = (orderIdsByAccount[acc.id] || '').trim();
     if (!raw) {
       toast('Digite um ou mais IDs de pedidos Appmax (ex: 137514411).', 'error');
@@ -206,6 +219,7 @@ export default function AdminAppmaxPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           orderIds: raw,
+          previewOnly,
           sendEmail: acc.autoSendEmail,
           pushTracking: acc.autoPushTracking
         })
@@ -216,10 +230,20 @@ export default function AdminAppmaxPage() {
         return;
       }
       setImportResults((prev) => ({ ...prev, [acc.id]: data.results || [] }));
-      toast(
-        `${data.imported || 0} novo(s) pedido(s) importado(s) direto da Appmax (${data.total} consultado(s))!`,
-        'success'
-      );
+      if (previewOnly) {
+        const okCount = (data.results || []).filter((r: { ok: boolean }) => r.ok).length;
+        toast(
+          okCount > 0
+            ? `${okCount} pedido(s) encontrado(s) na Appmax! Confira os dados abaixo antes de gerar.`
+            : 'Nenhum pedido encontrado para esta loja na Appmax. Veja o detalhe abaixo.',
+          okCount > 0 ? 'success' : 'error'
+        );
+      } else {
+        toast(
+          `${data.imported || 0} novo(s) pedido(s) importado(s) direto da Appmax (${data.total} consultado(s))!`,
+          'success'
+        );
+      }
     } finally {
       setBusyId(null);
     }
@@ -617,37 +641,68 @@ export default function AdminAppmaxPage() {
                       placeholder='Cole IDs ou o conteúdo do CSV da Appmax (ex: "ID do Pedido","Código de Rastreamento" 137604157 137599313...)'
                       className="flex-1 rounded-lg border border-blue-200 bg-white px-3 py-2 text-xs font-mono"
                     />
-                    <button
-                      type="button"
-                      disabled={busyId === acc.id}
-                      onClick={() => handleImportByIds(acc)}
-                      className="h-9 sm:h-auto inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-50 shrink-0"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${busyId === acc.id ? 'animate-spin' : ''}`} />
-                      Buscar, Gerar & Enviar
-                    </button>
+                    <div className="flex flex-col gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={busyId === acc.id}
+                        onClick={() => handleImportByIds(acc, true)}
+                        className="h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border border-blue-700 bg-white hover:bg-blue-50 text-blue-800 px-3.5 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <DownloadCloud className="w-3.5 h-3.5" />
+                        1. Consultar Prévia (Sem Enviar)
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyId === acc.id}
+                        onClick={() => handleImportByIds(acc, false)}
+                        className="h-9 inline-flex items-center justify-center gap-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white px-3.5 text-xs font-bold cursor-pointer disabled:opacity-50"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${busyId === acc.id ? 'animate-spin' : ''}`} />
+                        2. Confirmar, Gerar & Enviar
+                      </button>
+                    </div>
                   </div>
 
                   {results.length > 0 && (
                     <div className="bg-white rounded-lg border border-blue-100 divide-y divide-slate-100 text-xs">
                       {results.map((r) => (
-                        <div
-                          key={r.orderId}
-                          className="px-3 py-2 flex flex-wrap items-center justify-between gap-2"
-                        >
-                          <span className="font-mono font-bold text-slate-900">#{r.orderId}</span>
-                          {r.ok ? (
-                            <span className="text-emerald-700 font-medium">
-                              {r.trackingCode} • {r.created ? 'Criado' : 'Já existia'} •{' '}
-                              {r.emailSent ? 'E-mail enviado' : 'Sem e-mail'} •{' '}
-                              {r.appmaxSynced
-                                ? 'Appmax atualizada'
-                                : r.error
-                                  ? `Aviso Appmax: ${r.error}`
-                                  : 'Pendente Appmax'}
-                            </span>
-                          ) : (
-                            <span className="text-rose-600">{r.error}</span>
+                        <div key={r.orderId} className="px-3 py-2.5 space-y-1">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="font-mono font-bold text-slate-900">#{r.orderId}</span>
+                            {r.ok && r.preview ? (
+                              <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-blue-50 text-blue-800">
+                                Status Appmax: {r.preview.status}
+                                {r.preview.alreadyImported && r.preview.existingTrackingCode
+                                  ? ` • Já no painel: ${r.preview.existingTrackingCode}`
+                                  : ' • Pronto para importar'}
+                              </span>
+                            ) : r.ok ? (
+                              <span className="text-emerald-700 font-medium">
+                                {r.trackingCode} • {r.created ? 'Criado' : 'Já existia'} •{' '}
+                                {r.emailSent ? 'E-mail enviado' : 'Sem e-mail'} •{' '}
+                                {r.appmaxSynced
+                                  ? 'Appmax atualizada'
+                                  : r.error
+                                    ? `Aviso Appmax: ${r.error}`
+                                    : 'Pendente Appmax'}
+                              </span>
+                            ) : (
+                              <span className="text-rose-600">{r.error}</span>
+                            )}
+                          </div>
+
+                          {r.ok && r.preview && (
+                            <div className="text-[11px] text-slate-600 space-y-0.5 pl-1 border-l-2 border-blue-200">
+                              <p>
+                                <strong>{r.preview.customerName}</strong> ({r.preview.customerEmail}
+                                {r.preview.customerPhone ? ` • ${r.preview.customerPhone}` : ''}
+                                {r.preview.customerDocument ? ` • Doc: ${r.preview.customerDocument}` : ''})
+                              </p>
+                              <p>
+                                [{r.preview.countryCode}] {r.preview.addressSummary}
+                              </p>
+                              <p className="text-slate-500">Produto(s): {r.preview.productsSummary}</p>
+                            </div>
                           )}
                         </div>
                       ))}

@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getDb } from '@/lib/db';
 import { getAppmaxAccountById } from '@/lib/db/queries';
 import { fetchAppmaxOrderById } from '@/lib/appmax/client';
-import { importAppmaxOrderPayload } from '@/lib/appmax/sync';
+import { extractAppmaxOrderPreview, importAppmaxOrderPayload } from '@/lib/appmax/sync';
 
 export async function POST(
   req: NextRequest,
@@ -32,6 +33,7 @@ export async function POST(
       );
     }
 
+    const previewOnly = body.previewOnly === true;
     const sendEmail = typeof body.sendEmail === 'boolean' ? body.sendEmail : account.autoSendEmail;
     const pushTracking =
       typeof body.pushTracking === 'boolean' ? body.pushTracking : account.autoPushTracking;
@@ -41,6 +43,8 @@ export async function POST(
       req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || '';
     const origin = host ? `${proto}://${host}` : new URL(req.url).origin;
 
+    const db = previewOnly ? await getDb() : null;
+
     const results: Array<{
       orderId: string;
       ok: boolean;
@@ -49,11 +53,36 @@ export async function POST(
       emailSent?: boolean;
       appmaxSynced?: boolean;
       error?: string;
+      preview?: ReturnType<typeof extractAppmaxOrderPreview> & {
+        alreadyImported: boolean;
+        existingTrackingCode: string | null;
+      };
     }> = [];
 
     for (const orderId of parsedIds.slice(0, 50)) {
       try {
         const apiOrder = await fetchAppmaxOrderById(account, orderId);
+
+        if (previewOnly) {
+          const preview = extractAppmaxOrderPreview(apiOrder, account.defaultCountry);
+          const existing = await db!.execute({
+            sql: 'SELECT tracking_code FROM shipments WHERE gateway_order_id = ? LIMIT 1',
+            args: [orderId]
+          });
+          results.push({
+            orderId,
+            ok: true,
+            preview: {
+              ...preview,
+              alreadyImported: existing.rows.length > 0,
+              existingTrackingCode: existing.rows[0]?.tracking_code
+                ? String(existing.rows[0].tracking_code)
+                : null
+            }
+          });
+          continue;
+        }
+
         const imported = await importAppmaxOrderPayload(account, apiOrder, {
           fallbackOrigin: origin,
           forceSendEmail: sendEmail,
@@ -69,16 +98,21 @@ export async function POST(
           error: imported.appmaxError
         });
       } catch (err) {
+        const rawMsg = err instanceof Error ? err.message : 'Erro ao consultar pedido na Appmax';
+        const friendlyError = rawMsg.toLowerCase().includes('(404)')
+          ? `${rawMsg} — Este ID não pertence à loja "${account.accountLabel}" na Appmax (cada loja tem seu próprio Client ID/Secret).`
+          : rawMsg;
         results.push({
           orderId,
           ok: false,
-          error: err instanceof Error ? err.message : 'Erro ao consultar pedido na Appmax'
+          error: friendlyError
         });
       }
     }
 
     return NextResponse.json({
       ok: true,
+      previewOnly,
       total: results.length,
       imported: results.filter((r) => r.ok && r.created).length,
       results
