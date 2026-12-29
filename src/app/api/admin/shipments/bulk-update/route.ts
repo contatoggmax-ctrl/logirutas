@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import {
   createUuid,
+  getAppmaxAccountById,
   getProductById,
   getShopifyStoreById
 } from '@/lib/db/queries';
@@ -17,9 +18,16 @@ export async function POST(req: NextRequest) {
     const nowIso = new Date().toISOString();
 
     const shopifyStoreId = body.shopifyStoreId ? String(body.shopifyStoreId).trim() : '';
-    const targetScope: 'SELECTED' | 'PENDING_IN_STORE' | 'ALL_IN_STORE' | 'STORE_ONLY' =
-      body.targetScope || 'ALL_IN_STORE';
+    const appmaxAccountId = body.appmaxAccountId ? String(body.appmaxAccountId).trim() : '';
+    const targetScope:
+      | 'SELECTED'
+      | 'PENDING_IN_STORE'
+      | 'ALL_IN_STORE'
+      | 'STORE_ONLY'
+      | 'ALL_APPMAX'
+      | 'APPMAX_ACCOUNT_ONLY' = body.targetScope || 'ALL_IN_STORE';
     const saveAsStoreDefault = Boolean(body.saveAsStoreDefault);
+    const saveAsAppmaxDefault = Boolean(body.saveAsAppmaxDefault);
 
     // Optional inline quick-created product (if user typed a new product name + photo directly in the bulk panel)
     let resolvedProductId: string | null | undefined =
@@ -120,10 +128,64 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: true, updatedCount: 0, store: updatedStore });
     }
 
+    // 1b. Persist Appmax Account Default Preset if requested
+    let updatedAppmaxAccount = null;
+    if (saveAsAppmaxDefault && appmaxAccountId && appmaxAccountId !== 'ALL') {
+      const acc = await getAppmaxAccountById(appmaxAccountId);
+      if (acc) {
+        const nextDefProd =
+          resolvedProductId !== undefined ? resolvedProductId : acc.defaultProductId;
+        const nextDefVar =
+          variantLabelOverride !== undefined ? variantLabelOverride : acc.defaultVariantLabel;
+        const nextDefModel =
+          shippingModelId !== undefined ? shippingModelId : acc.defaultShippingModelId;
+        const nextDefPartner =
+          partnerHandoffEnabled !== undefined ? partnerHandoffEnabled : acc.defaultPartnerHandoff;
+        const nextDefAbsent =
+          absentRetryEnabled !== undefined ? absentRetryEnabled : acc.defaultAbsentRetry;
+
+        await db.execute({
+          sql: `UPDATE appmax_accounts
+                SET default_product_id = ?,
+                    default_variant_label = ?,
+                    default_shipping_model_id = ?,
+                    default_partner_handoff = ?,
+                    default_absent_retry = ?
+                WHERE id = ?`,
+          args: [
+            nextDefProd,
+            nextDefVar,
+            nextDefModel,
+            nextDefPartner ? 1 : 0,
+            nextDefAbsent ? 1 : 0,
+            acc.id
+          ]
+        });
+        updatedAppmaxAccount = await getAppmaxAccountById(acc.id);
+      }
+    }
+
+    if (targetScope === 'APPMAX_ACCOUNT_ONLY') {
+      return NextResponse.json({ ok: true, updatedCount: 0, appmaxAccount: updatedAppmaxAccount });
+    }
+
     // 2. Collect target shipment IDs
     let targetIds: string[] = [];
     if (targetScope === 'SELECTED' && Array.isArray(body.shipmentIds)) {
       targetIds = body.shipmentIds.map((x: unknown) => String(x));
+    } else if (targetScope === 'ALL_APPMAX') {
+      if (appmaxAccountId && appmaxAccountId !== 'ALL') {
+        const res = await db.execute({
+          sql: 'SELECT id FROM shipments WHERE appmax_account_id = ?',
+          args: [appmaxAccountId]
+        });
+        targetIds = res.rows.map((r) => String(r.id));
+      } else {
+        const res = await db.execute(
+          "SELECT id FROM shipments WHERE (gateway_order_id IS NOT NULL AND gateway_order_id != '') OR appmax_account_id IS NOT NULL"
+        );
+        targetIds = res.rows.map((r) => String(r.id));
+      }
     } else if (shopifyStoreId && shopifyStoreId !== 'ALL') {
       if (shopifyStoreId === 'MANUAL') {
         const res = await db.execute('SELECT id FROM shipments WHERE shopify_store_id IS NULL');

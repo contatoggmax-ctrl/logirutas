@@ -11,7 +11,10 @@ import {
 import { normalizeCountryCode } from '@/lib/constants/countries';
 import { buildStatusTemplateEs } from '@/lib/constants/statuses';
 import { calculateEstimatedDelivery } from '@/lib/utils/dates';
-import { scheduleHybridAutoEvents } from '@/lib/automation/engine';
+import {
+  recomputeShipmentEstimatedDates,
+  scheduleHybridAutoEvents
+} from '@/lib/automation/engine';
 import { sendShipmentUpdateEmail } from '@/lib/email/mailer';
 import { AppmaxAccount, CountryCode } from '@/lib/types';
 import { pushTrackingCodeToAppmax } from './client';
@@ -253,6 +256,16 @@ export async function findMatchingShipmentForAppmaxPreview(
   };
 }
 
+export interface AppmaxBatchPresetOverrides {
+  countryCode?: CountryCode;
+  shippingModelId?: string;
+  productId?: string | null;
+  variantLabel?: string | null;
+  partnerHandoffEnabled?: boolean;
+  absentRetryEnabled?: boolean;
+  applyPresetsToExisting?: boolean;
+}
+
 export async function importAppmaxOrderPayload(
   account: AppmaxAccount,
   rawData: Record<string, unknown>,
@@ -260,6 +273,7 @@ export async function importAppmaxOrderPayload(
     fallbackOrigin?: string;
     forceSendEmail?: boolean;
     forcePushTracking?: boolean;
+    presetOverrides?: AppmaxBatchPresetOverrides;
   }
 ): Promise<{
   created: boolean;
@@ -413,6 +427,8 @@ export async function importAppmaxOrderPayload(
   if (existingRow) {
     const existingId = String(existingRow.id);
     const existingCode = String(existingRow.tracking_code);
+    const ov = options?.presetOverrides;
+
     await db
       .execute({
         sql: `UPDATE shipments
@@ -424,19 +440,82 @@ export async function importAppmaxOrderPayload(
       })
       .catch(() => {});
 
+    // Optionally apply batch presets (product, shipping model, partner handoff, 3 retries) to existing shipment
+    if (ov?.applyPresetsToExisting) {
+      const curRes = await db.execute({
+        sql: 'SELECT shipping_model_id, partner_handoff_enabled, absent_retry_enabled, auto_progression FROM shipments WHERE id = ?',
+        args: [existingId]
+      });
+      if (curRes.rows.length > 0) {
+        const cur = curRes.rows[0];
+        const nextModel = ov.shippingModelId || String(cur.shipping_model_id);
+        const nextPartner =
+          ov.partnerHandoffEnabled !== undefined
+            ? ov.partnerHandoffEnabled
+            : Number(cur.partner_handoff_enabled || 0) === 1;
+        const nextAbsent =
+          ov.absentRetryEnabled !== undefined
+            ? ov.absentRetryEnabled
+            : Number(cur.absent_retry_enabled || 0) === 1;
+
+        await db.execute({
+          sql: `UPDATE shipments
+                SET shipping_model_id = ?, partner_handoff_enabled = ?, absent_retry_enabled = ?, updated_at = ?
+                WHERE id = ?`,
+          args: [nextModel, nextPartner ? 1 : 0, nextAbsent ? 1 : 0, new Date().toISOString(), existingId]
+        });
+        await recomputeShipmentEstimatedDates(existingId);
+        if (Number(cur.auto_progression) === 1) {
+          await scheduleHybridAutoEvents(existingId).catch(() => {});
+        }
+      }
+
+      if (ov.productId) {
+        const chosenProd = await getProductById(ov.productId);
+        if (chosenProd) {
+          const itemsRes = await db.execute({
+            sql: 'SELECT quantity FROM shipment_items WHERE shipment_id = ?',
+            args: [existingId]
+          });
+          const totalQty =
+            itemsRes.rows.reduce((sum, r) => sum + Math.max(1, Number(r.quantity || 1)), 0) || 1;
+          await db.execute({
+            sql: 'DELETE FROM shipment_items WHERE shipment_id = ?',
+            args: [existingId]
+          });
+          await db.execute({
+            sql: `INSERT INTO shipment_items (
+              id, shipment_id, product_id, product_name_es_snapshot, product_image_snapshot, variant_label, quantity
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            args: [
+              createUuid(),
+              existingId,
+              chosenProd.id,
+              chosenProd.nameEs,
+              chosenProd.imageUrl,
+              ov.variantLabel !== undefined
+                ? ov.variantLabel
+                : chosenProd.variants[0] || null,
+              totalQty
+            ]
+          });
+        }
+      }
+    }
+
     let appmaxSynced = String(existingRow.appmax_sync_status || '') === 'SYNCED';
     let appmaxError: string | undefined;
 
-    if (shouldPush && !appmaxSynced) {
+    if (shouldPush && (!appmaxSynced || options?.forcePushTracking)) {
       const settings = await getPortalSettings();
       try {
         await pushTrackingCodeToAppmax(account, orderId, existingCode, settings.brandName);
         appmaxSynced = true;
         await db.execute({
           sql: `UPDATE shipments
-                SET appmax_sync_status = 'SYNCED', appmax_sync_error = NULL, updated_at = ?
+                SET appmax_account_id = ?, appmax_sync_status = 'SYNCED', appmax_sync_error = NULL, updated_at = ?
                 WHERE id = ?`,
-          args: [new Date().toISOString(), existingId]
+          args: [account.id, new Date().toISOString(), existingId]
         });
       } catch (err) {
         appmaxError = err instanceof Error ? err.message : 'Erro ao enviar rastreio à Appmax';
@@ -510,12 +589,15 @@ export async function importAppmaxOrderPayload(
     ) || null;
   const rawCountry = pickStr(addressObj.country, rawData.country);
 
-  const countryCode = inferLatamCountry(
-    rawCountry,
-    `${city} ${state}`,
-    customerPhone || '',
-    account.defaultCountry
-  );
+  const ov = options?.presetOverrides;
+  const countryCode =
+    ov?.countryCode ||
+    inferLatamCountry(
+      rawCountry,
+      `${city} ${state}`,
+      customerPhone || '',
+      account.defaultCountry
+    );
   const trackingCode = await generateUniqueTrackingCode(countryCode);
   const addressLine1 = street
     ? num
@@ -524,7 +606,8 @@ export async function importAppmaxOrderPayload(
     : 'Dirección confirmada en pedido';
   const neighborhood = district || complement || city;
 
-  const shippingModelId = account.defaultShippingModelId || 'sla-express-24-48';
+  const shippingModelId =
+    ov?.shippingModelId || account.defaultShippingModelId || 'sla-express-24-48';
   const model = (await getShippingModelById(shippingModelId)) || {
     unit: 'hours' as const,
     minValue: 24,
@@ -534,10 +617,14 @@ export async function importAppmaxOrderPayload(
   };
 
   const nowIso = new Date().toISOString();
-  const partnerHandoffEnabled = Boolean(
-    account.defaultPartnerHandoff || model.partnerHandoffDefault
-  );
-  const absentRetryEnabled = Boolean(account.defaultAbsentRetry || model.absentRetryDefault);
+  const partnerHandoffEnabled =
+    ov?.partnerHandoffEnabled !== undefined
+      ? ov.partnerHandoffEnabled
+      : Boolean(account.defaultPartnerHandoff || model.partnerHandoffDefault);
+  const absentRetryEnabled =
+    ov?.absentRetryEnabled !== undefined
+      ? ov.absentRetryEnabled
+      : Boolean(account.defaultAbsentRetry || model.absentRetryDefault);
   const { estimatedMin, estimatedMax } = calculateEstimatedDelivery(nowIso, model, {
     partnerHandoffEnabled,
     absentRetryEnabled
@@ -584,10 +671,12 @@ export async function importAppmaxOrderPayload(
     ]
   });
 
-  // Attach default product OR extract from Appmax products/bundles
-  const presetProduct = account.defaultProductId
-    ? await getProductById(account.defaultProductId)
-    : null;
+  // Attach batch override product, default account product, OR extract from Appmax products/bundles
+  const targetPresetProdId =
+    ov?.productId !== undefined ? ov.productId : account.defaultProductId;
+  const presetProduct = targetPresetProdId ? await getProductById(targetPresetProdId) : null;
+  const effectiveVariant =
+    ov?.variantLabel !== undefined ? ov.variantLabel : account.defaultVariantLabel;
 
   const rawProducts = Array.isArray(rawData.products)
     ? (rawData.products as Array<Record<string, unknown>>)
@@ -610,7 +699,7 @@ export async function importAppmaxOrderPayload(
         presetProduct.id,
         presetProduct.nameEs,
         presetProduct.imageUrl,
-        account.defaultVariantLabel || presetProduct.variants[0] || null,
+        effectiveVariant || presetProduct.variants[0] || null,
         totalQty
       ]
     });
@@ -728,35 +817,46 @@ export async function pushExistingShipmentTrackingToAppmax(
     throw new Error('Este pedido não possui ID Appmax (gateway_order_id) vinculado.');
   }
 
-  const accountId =
-    preferredAccountId || (row.appmax_account_id ? String(row.appmax_account_id) : '');
-  let account: AppmaxAccount | null = accountId ? await getAppmaxAccountById(accountId) : null;
-  if (!account) {
-    const all = await listAppmaxAccounts();
-    account = all.find((a) => a.isActive) || null;
-  }
-  if (!account) {
+  const allAccounts = (await listAppmaxAccounts()).filter((a) => a.isActive);
+  if (allAccounts.length === 0) {
     throw new Error('Nenhuma conta Appmax configurada em /admin/appmax.');
   }
 
-  const settings = await getPortalSettings();
-  try {
-    await pushTrackingCodeToAppmax(account, orderId, trackingCode, settings.brandName);
-    await db.execute({
-      sql: `UPDATE shipments
-            SET appmax_account_id = ?, appmax_sync_status = 'SYNCED', appmax_sync_error = NULL, updated_at = ?
-            WHERE id = ?`,
-      args: [account.id, new Date().toISOString(), shipmentId]
-    });
-    return { ok: true, orderId, trackingCode };
-  } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Erro ao enviar rastreio para a Appmax';
-    await db.execute({
-      sql: `UPDATE shipments
-            SET appmax_account_id = ?, appmax_sync_status = 'ERROR', appmax_sync_error = ?, updated_at = ?
-            WHERE id = ?`,
-      args: [account.id, msg, new Date().toISOString(), shipmentId]
-    });
-    return { ok: false, orderId, trackingCode, error: msg };
+  const firstId =
+    preferredAccountId || (row.appmax_account_id ? String(row.appmax_account_id) : '');
+  const orderedAccounts: AppmaxAccount[] = [];
+  if (firstId) {
+    const first = allAccounts.find((a) => a.id === firstId) || (await getAppmaxAccountById(firstId));
+    if (first) orderedAccounts.push(first);
   }
+  for (const acc of allAccounts) {
+    if (!orderedAccounts.some((x) => x.id === acc.id)) {
+      orderedAccounts.push(acc);
+    }
+  }
+
+  const settings = await getPortalSettings();
+  let lastMsg = 'Erro ao enviar rastreio para a Appmax';
+  for (const acc of orderedAccounts) {
+    try {
+      await pushTrackingCodeToAppmax(acc, orderId, trackingCode, settings.brandName);
+      await db.execute({
+        sql: `UPDATE shipments
+              SET appmax_account_id = ?, appmax_sync_status = 'SYNCED', appmax_sync_error = NULL, updated_at = ?
+              WHERE id = ?`,
+        args: [acc.id, new Date().toISOString(), shipmentId]
+      });
+      return { ok: true, orderId, trackingCode };
+    } catch (err) {
+      lastMsg = err instanceof Error ? err.message : 'Erro ao enviar rastreio para a Appmax';
+    }
+  }
+
+  await db.execute({
+    sql: `UPDATE shipments
+          SET appmax_sync_status = 'ERROR', appmax_sync_error = ?, updated_at = ?
+          WHERE id = ?`,
+    args: [lastMsg, new Date().toISOString(), shipmentId]
+  });
+  return { ok: false, orderId, trackingCode, error: lastMsg };
 }

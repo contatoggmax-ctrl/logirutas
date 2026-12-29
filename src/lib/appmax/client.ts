@@ -122,29 +122,29 @@ export async function appmaxApiFetch<T = unknown>(
   const url = `${apiUrl}${cleanPath}`;
 
   let token = await getValidAppmaxAccessToken(account, false);
-  let res = await fetch(url, {
-    ...init,
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/json',
-      'Content-Type': 'application/json',
-      ...(init.headers || {})
-    },
-    cache: 'no-store'
-  });
-
-  if (res.status === 401) {
-    token = await getValidAppmaxAccessToken(account, true);
-    res = await fetch(url, {
+  const doRequest = (bearer: string) =>
+    fetch(url, {
       ...init,
       headers: {
-        Authorization: `Bearer ${token}`,
+        Authorization: `Bearer ${bearer}`,
         Accept: 'application/json',
         'Content-Type': 'application/json',
         ...(init.headers || {})
       },
       cache: 'no-store'
     });
+
+  let res = await doRequest(token);
+
+  if (res.status === 401) {
+    token = await getValidAppmaxAccessToken(account, true);
+    res = await doRequest(token);
+  }
+
+  // Handle Appmax 100 req/min rate limit gracefully during 70+ order batch processing
+  for (let attempt = 1; res.status === 429 && attempt <= 3; attempt++) {
+    await new Promise((r) => setTimeout(r, 1500 * attempt));
+    res = await doRequest(token);
   }
 
   const text = await res.text().catch(() => '');

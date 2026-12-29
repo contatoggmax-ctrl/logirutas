@@ -440,6 +440,9 @@ export interface ShipmentFilterOptions {
   shippingModelId?: string;
   shopifySyncStatus?: string;
   shopifyStoreId?: string;
+  appmaxOnly?: boolean;
+  appmaxAccountId?: string;
+  appmaxSyncStatus?: string;
 }
 
 export async function listShipments(filters: ShipmentFilterOptions = {}): Promise<Shipment[]> {
@@ -475,12 +478,31 @@ export async function listShipments(filters: ShipmentFilterOptions = {}): Promis
       args.push(filters.shopifyStoreId);
     }
   }
-  if (filters.search && filters.search.trim()) {
-    const term = `%${filters.search.trim().toLowerCase()}%`;
+  if (filters.appmaxOnly) {
     clauses.push(
-      '(LOWER(s.tracking_code) LIKE ? OR LOWER(s.customer_name) LIKE ? OR LOWER(s.customer_email) LIKE ? OR LOWER(COALESCE(s.shopify_order_number, \'\')) LIKE ? OR LOWER(s.city) LIKE ?)'
+      "((s.gateway_order_id IS NOT NULL AND s.gateway_order_id != '') OR s.appmax_account_id IS NOT NULL)"
     );
-    args.push(term, term, term, term, term);
+  }
+  if (filters.appmaxAccountId && filters.appmaxAccountId !== 'ALL') {
+    clauses.push('s.appmax_account_id = ?');
+    args.push(filters.appmaxAccountId);
+  }
+  if (filters.appmaxSyncStatus && filters.appmaxSyncStatus !== 'ALL') {
+    if (filters.appmaxSyncStatus === 'SYNCED') {
+      clauses.push("s.appmax_sync_status = 'SYNCED'");
+    } else if (filters.appmaxSyncStatus === 'PENDING') {
+      clauses.push("(s.appmax_sync_status IS NULL OR s.appmax_sync_status != 'SYNCED')");
+    } else {
+      clauses.push('s.appmax_sync_status = ?');
+      args.push(filters.appmaxSyncStatus);
+    }
+  }
+  if (filters.search && filters.search.trim()) {
+    const term = `%${filters.search.trim().replace(/^#/, '').toLowerCase()}%`;
+    clauses.push(
+      "(LOWER(s.tracking_code) LIKE ? OR LOWER(s.customer_name) LIKE ? OR LOWER(s.customer_email) LIKE ? OR LOWER(COALESCE(s.shopify_order_number, '')) LIKE ? OR LOWER(COALESCE(s.gateway_order_id, '')) LIKE ? OR LOWER(COALESCE(s.customer_document, '')) LIKE ? OR LOWER(s.city) LIKE ?)"
+    );
+    args.push(term, term, term, term, term, term, term);
   }
 
   const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';

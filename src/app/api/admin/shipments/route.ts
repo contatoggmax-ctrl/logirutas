@@ -28,7 +28,10 @@ export async function GET(req: NextRequest) {
         status: searchParams.get('status') || undefined,
         shippingModelId: searchParams.get('shippingModelId') || undefined,
         shopifySyncStatus: searchParams.get('shopifySyncStatus') || undefined,
-        shopifyStoreId: storeFilter
+        shopifyStoreId: storeFilter,
+        appmaxOnly: searchParams.get('appmaxOnly') === '1',
+        appmaxAccountId: searchParams.get('appmaxAccountId') || undefined,
+        appmaxSyncStatus: searchParams.get('appmaxSyncStatus') || undefined
       }),
       getDashboardMetrics(storeFilter),
       getPortalSettings()
