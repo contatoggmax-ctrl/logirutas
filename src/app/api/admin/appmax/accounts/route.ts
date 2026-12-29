@@ -8,6 +8,7 @@ import {
   listShippingModels
 } from '@/lib/db/queries';
 import { normalizeCountryCode } from '@/lib/constants/countries';
+import { fetchAppmaxMerchantInfo } from '@/lib/appmax/client';
 
 export async function GET() {
   const [accounts, shippingModels, products] = await Promise.all([
@@ -88,7 +89,18 @@ export async function POST(req: NextRequest) {
           existingId
         ]
       });
-      const updated = await getAppmaxAccountById(existingId);
+      let updated = await getAppmaxAccountById(existingId);
+      if (updated && (!body.accountLabel || accountLabel === 'Appmax Principal')) {
+        const mInfo = await fetchAppmaxMerchantInfo(updated);
+        if (mInfo?.name) {
+          const detectedLabel = mInfo.id ? `${mInfo.name} (#${mInfo.id})` : mInfo.name;
+          await db.execute({
+            sql: 'UPDATE appmax_accounts SET account_label = ? WHERE id = ?',
+            args: [detectedLabel, existingId]
+          });
+          updated = await getAppmaxAccountById(existingId);
+        }
+      }
       return NextResponse.json({
         ok: true,
         account: updated ? { ...updated, clientSecret: '••••••••', accessToken: null } : null
@@ -123,7 +135,18 @@ export async function POST(req: NextRequest) {
       ]
     });
 
-    const created = await getAppmaxAccountById(id);
+    let created = await getAppmaxAccountById(id);
+    if (created && (!body.accountLabel || accountLabel === 'Appmax Principal')) {
+      const mInfo = await fetchAppmaxMerchantInfo(created);
+      if (mInfo?.name) {
+        const detectedLabel = mInfo.id ? `${mInfo.name} (#${mInfo.id})` : mInfo.name;
+        await db.execute({
+          sql: 'UPDATE appmax_accounts SET account_label = ? WHERE id = ?',
+          args: [detectedLabel, id]
+        });
+        created = await getAppmaxAccountById(id);
+      }
+    }
     return NextResponse.json(
       {
         ok: true,

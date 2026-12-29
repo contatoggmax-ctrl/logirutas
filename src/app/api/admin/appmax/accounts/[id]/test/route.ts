@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { getDb } from '@/lib/db';
 import { getAppmaxAccountById } from '@/lib/db/queries';
 import { testAppmaxConnection } from '@/lib/appmax/client';
 
@@ -17,6 +18,20 @@ export async function POST(
     if (!res.ok) {
       return NextResponse.json({ error: res.apiMessage, ...res }, { status: 400 });
     }
+
+    if (res.merchantName && (!account.accountLabel || account.accountLabel === 'Appmax Principal')) {
+      const detectedLabel = res.merchantId
+        ? `${res.merchantName} (#${res.merchantId})`
+        : res.merchantName;
+      const db = await getDb();
+      await db
+        .execute({
+          sql: 'UPDATE appmax_accounts SET account_label = ? WHERE id = ?',
+          args: [detectedLabel, account.id]
+        })
+        .catch(() => {});
+    }
+
     return NextResponse.json(res);
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Falha ao testar conexão Appmax.';

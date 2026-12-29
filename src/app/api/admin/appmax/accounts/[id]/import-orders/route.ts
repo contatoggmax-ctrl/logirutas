@@ -1,8 +1,11 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { getDb } from '@/lib/db';
 import { getAppmaxAccountById } from '@/lib/db/queries';
 import { fetchAppmaxOrderById } from '@/lib/appmax/client';
-import { extractAppmaxOrderPreview, importAppmaxOrderPayload } from '@/lib/appmax/sync';
+import {
+  extractAppmaxOrderPreview,
+  findMatchingShipmentForAppmaxPreview,
+  importAppmaxOrderPayload
+} from '@/lib/appmax/sync';
 
 export async function POST(
   req: NextRequest,
@@ -43,12 +46,11 @@ export async function POST(
       req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || '';
     const origin = host ? `${proto}://${host}` : new URL(req.url).origin;
 
-    const db = previewOnly ? await getDb() : null;
-
     const results: Array<{
       orderId: string;
       ok: boolean;
       created?: boolean;
+      linkedExisting?: boolean;
       trackingCode?: string;
       emailSent?: boolean;
       appmaxSynced?: boolean;
@@ -56,6 +58,8 @@ export async function POST(
       preview?: ReturnType<typeof extractAppmaxOrderPreview> & {
         alreadyImported: boolean;
         existingTrackingCode: string | null;
+        matchReason?: string | null;
+        appmaxSyncStatus?: string | null;
       };
     }> = [];
 
@@ -65,19 +69,16 @@ export async function POST(
 
         if (previewOnly) {
           const preview = extractAppmaxOrderPreview(apiOrder, account.defaultCountry);
-          const existing = await db!.execute({
-            sql: 'SELECT tracking_code FROM shipments WHERE gateway_order_id = ? LIMIT 1',
-            args: [orderId]
-          });
+          const match = await findMatchingShipmentForAppmaxPreview(preview);
           results.push({
             orderId,
             ok: true,
             preview: {
               ...preview,
-              alreadyImported: existing.rows.length > 0,
-              existingTrackingCode: existing.rows[0]?.tracking_code
-                ? String(existing.rows[0].tracking_code)
-                : null
+              alreadyImported: match.alreadyImported,
+              existingTrackingCode: match.existingTrackingCode,
+              matchReason: match.matchReason,
+              appmaxSyncStatus: match.appmaxSyncStatus
             }
           });
           continue;
@@ -92,6 +93,7 @@ export async function POST(
           orderId,
           ok: true,
           created: imported.created,
+          linkedExisting: imported.linkedExisting,
           trackingCode: imported.trackingCode,
           emailSent: imported.emailSent,
           appmaxSynced: imported.appmaxSynced,

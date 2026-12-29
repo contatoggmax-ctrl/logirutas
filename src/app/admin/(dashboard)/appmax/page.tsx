@@ -44,6 +44,40 @@ export default function AdminAppmaxPage() {
   const [autoPushTracking, setAutoPushTracking] = useState(true);
   const [saving, setSaving] = useState(false);
 
+  // Unified 100%-API multi-store lookup & push state
+  const [unifiedIds, setUnifiedIds] = useState('');
+  const [unifiedSendEmail, setUnifiedSendEmail] = useState(true);
+  const [unifiedPushTracking, setUnifiedPushTracking] = useState(true);
+  const [unifiedBusy, setUnifiedBusy] = useState(false);
+  const [unifiedResults, setUnifiedResults] = useState<
+    Array<{
+      orderId: string;
+      ok: boolean;
+      matchedStoreLabel?: string;
+      created?: boolean;
+      linkedExisting?: boolean;
+      trackingCode?: string;
+      emailSent?: boolean;
+      appmaxSynced?: boolean;
+      error?: string;
+      preview?: {
+        orderId: string;
+        status: string;
+        customerName: string;
+        customerEmail: string;
+        customerPhone: string | null;
+        customerDocument: string | null;
+        countryCode: string;
+        addressSummary: string;
+        productsSummary: string;
+        alreadyImported: boolean;
+        existingTrackingCode: string | null;
+        matchReason?: string | null;
+        appmaxSyncStatus?: string | null;
+      };
+    }>
+  >([]);
+
   // Per-account action states
   const [busyId, setBusyId] = useState<string | null>(null);
   const [orderIdsByAccount, setOrderIdsByAccount] = useState<Record<string, string>>({});
@@ -54,6 +88,7 @@ export default function AdminAppmaxPage() {
         orderId: string;
         ok: boolean;
         created?: boolean;
+        linkedExisting?: boolean;
         trackingCode?: string;
         emailSent?: boolean;
         appmaxSynced?: boolean;
@@ -70,6 +105,8 @@ export default function AdminAppmaxPage() {
           productsSummary: string;
           alreadyImported: boolean;
           existingTrackingCode: string | null;
+          matchReason?: string | null;
+          appmaxSyncStatus?: string | null;
         };
       }>
     >
@@ -197,11 +234,55 @@ export default function AdminAppmaxPage() {
       const data = await res.json();
       if (res.ok && data.ok) {
         toast(data.apiMessage || 'Conexão OAuth2 validada com a Appmax!', 'success');
+        await loadData();
       } else {
         toast(data.error || data.apiMessage || 'Falha na autenticação Appmax.', 'error');
       }
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleUnifiedLookup = async (previewOnly: boolean) => {
+    const raw = unifiedIds.trim();
+    if (!raw) {
+      toast('Cole um ou mais IDs de pedidos ou carregue o CSV de pendentes da Appmax.', 'error');
+      return;
+    }
+
+    setUnifiedBusy(true);
+    try {
+      const res = await fetch('/api/admin/appmax/lookup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          orderIds: raw,
+          previewOnly,
+          sendEmail: unifiedSendEmail,
+          pushTracking: unifiedPushTracking
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.error || 'Erro ao consultar API da Appmax.', 'error');
+        return;
+      }
+      setUnifiedResults(data.results || []);
+      if (previewOnly) {
+        toast(
+          data.foundCount > 0
+            ? `${data.foundCount} de ${data.total} pedido(s) localizado(s) via API! Confira os dados abaixo.`
+            : 'Nenhum pedido encontrado nas credenciais conectadas. Veja o aviso abaixo.',
+          data.foundCount > 0 ? 'success' : 'error'
+        );
+      } else {
+        toast(
+          `Concluído via API! ${data.syncedCount || 0} código(s) gravado(s) direto na Appmax (${data.linkedCount || 0} vinculado(s), ${data.importedCount || 0} criado(s)).`,
+          'success'
+        );
+      }
+    } finally {
+      setUnifiedBusy(false);
     }
   };
 
@@ -271,6 +352,172 @@ export default function AdminAppmaxPage() {
           Receba pedidos pagos direto da Appmax em tempo real, envie o e-mail automático com código e link de rastreio para o cliente e devolva o código de rastreio direto para a Appmax sem precisar subir CSV.
         </p>
       </div>
+
+      {/* Unified 100%-API Multi-Store Panel */}
+      {accounts.length > 0 && (
+        <div className="bg-gradient-to-br from-slate-900 to-slate-800 rounded-2xl border border-slate-700 p-5 sm:p-6 shadow-sm text-white space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/20 border border-emerald-400/30 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300 mb-1.5">
+                <ShieldCheck className="w-3.5 h-3.5" />
+                MODO 100% VIA API (TODAS AS {accounts.length} LOJA(S) CONECTADAS)
+              </div>
+              <h2 className="text-base sm:text-lg font-extrabold tracking-tight">
+                Busca, Prévia &amp; Envio Automático de Rastreio direto via API Appmax
+              </h2>
+              <p className="text-xs text-slate-300 mt-0.5">
+                Cole qualquer ID de pedido (ou suba o CSV de pendentes da Appmax). O sistema descobre sozinho a loja dona do pedido via API, cruza com rastreios já criados na Shopify por e-mail/CPF (ou cria um novo + envia e-mail) e grava o rastreio direto na Appmax via <code className="font-mono text-emerald-300">POST /v1/orders/shipping-tracking-code</code> — sem precisar subir CSV na Appmax e sem precisar de Webhook.
+              </p>
+            </div>
+
+            <label className="inline-flex items-center gap-1.5 rounded-xl border border-slate-600 bg-slate-800 hover:bg-slate-700 px-3.5 py-2 text-xs font-bold text-white cursor-pointer shrink-0">
+              <Upload className="w-4 h-4 text-emerald-400" />
+              Subir CSV de Pendentes da Appmax
+              <input
+                type="file"
+                accept=".csv,.txt,text/csv,text/plain"
+                onChange={async (e) => {
+                  const file = e.target.files?.[0];
+                  if (!file) return;
+                  const text = await file.text();
+                  const ids = Array.from(
+                    new Set(
+                      text
+                        .split(/[\s,;|\n"']+/)
+                        .map((x) => x.trim().replace(/^#/, ''))
+                        .filter((x) => /^\d{5,15}$/.test(x))
+                    )
+                  );
+                  if (ids.length === 0) {
+                    toast('Nenhum ID numérico encontrado no arquivo.', 'error');
+                  } else {
+                    setUnifiedIds(ids.join(', '));
+                    toast(
+                      `${ids.length} ID(s) carregado(s)! Clique em "1. Consultar via API (Prévia)" para conferir.`,
+                      'success'
+                    );
+                  }
+                  e.target.value = '';
+                }}
+                className="hidden"
+              />
+            </label>
+          </div>
+
+          <textarea
+            rows={3}
+            value={unifiedIds}
+            onChange={(e) => setUnifiedIds(e.target.value)}
+            placeholder="Cole 1 ou vários IDs de pedidos de qualquer loja Appmax (ex: 137871562, 136732386, 137604157...)"
+            className="w-full rounded-xl border border-slate-700 bg-slate-950/70 px-3.5 py-2.5 text-xs font-mono text-white placeholder:text-slate-500 focus:outline-none focus:border-emerald-400"
+          />
+
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-200">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={unifiedPushTracking}
+                  onChange={(e) => setUnifiedPushTracking(e.target.checked)}
+                  className="rounded border-slate-500"
+                />
+                <span>Gravar rastreio direto na Appmax via API</span>
+              </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={unifiedSendEmail}
+                  onChange={(e) => setUnifiedSendEmail(e.target.checked)}
+                  className="rounded border-slate-500"
+                />
+                <span>Enviar e-mail c/ link ao cliente (quando criar novo rastreio)</span>
+              </label>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={unifiedBusy}
+                onClick={() => handleUnifiedLookup(true)}
+                className="h-10 inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-500 bg-slate-800 hover:bg-slate-700 text-white px-4 text-xs font-bold cursor-pointer disabled:opacity-50"
+              >
+                <DownloadCloud className="w-4 h-4 text-sky-400" />
+                {unifiedBusy ? 'Consultando API...' : '1. Consultar via API (Prévia)'}
+              </button>
+              <button
+                type="button"
+                disabled={unifiedBusy}
+                onClick={() => handleUnifiedLookup(false)}
+                className="h-10 inline-flex items-center justify-center gap-1.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 px-4 text-xs font-extrabold cursor-pointer disabled:opacity-50"
+              >
+                <RefreshCw className={`w-4 h-4 ${unifiedBusy ? 'animate-spin' : ''}`} />
+                2. Gerar / Vincular &amp; Enviar p/ Appmax API
+              </button>
+            </div>
+          </div>
+
+          {unifiedResults.length > 0 && (
+            <div className="rounded-xl bg-white text-slate-900 divide-y divide-slate-100 overflow-hidden max-h-96 overflow-y-auto">
+              {unifiedResults.map((r) => (
+                <div key={r.orderId} className="px-3.5 py-2.5 text-xs space-y-1">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-mono font-extrabold text-slate-900">#{r.orderId}</span>
+                      {r.matchedStoreLabel && (
+                        <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-slate-100 text-slate-800">
+                          Loja: {r.matchedStoreLabel}
+                        </span>
+                      )}
+                    </div>
+
+                    {r.ok && r.preview ? (
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-sky-50 text-sky-800">
+                          Status Appmax: {r.preview.status}
+                        </span>
+                        {r.preview.alreadyImported && r.preview.existingTrackingCode ? (
+                          <span className="text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800">
+                            Rastreio encontrado ({r.preview.matchReason || 'Painel'}):{' '}
+                            {r.preview.existingTrackingCode}
+                            {r.preview.appmaxSyncStatus === 'SYNCED' ? ' • Já na Appmax' : ''}
+                          </span>
+                        ) : (
+                          <span className="text-[11px] font-semibold px-2 py-0.5 rounded-full bg-amber-50 text-amber-800">
+                            Novo rastreio será gerado
+                          </span>
+                        )}
+                      </div>
+                    ) : r.ok ? (
+                      <span className="text-emerald-700 font-bold">
+                        {r.trackingCode} •{' '}
+                        {r.linkedExisting ? 'Vinculado do painel/Shopify' : r.created ? 'Novo criado' : 'OK'} •{' '}
+                        {r.appmaxSynced
+                          ? 'Gravado na Appmax via API ✓'
+                          : r.error
+                            ? `Erro Appmax: ${r.error}`
+                            : 'Salvo no painel'}
+                        {r.emailSent ? ' • E-mail enviado ✓' : ''}
+                      </span>
+                    ) : (
+                      <span className="text-rose-600 font-medium">{r.error}</span>
+                    )}
+                  </div>
+
+                  {r.ok && r.preview && (
+                    <div className="text-[11px] text-slate-600 pl-2 border-l-2 border-emerald-400 space-y-0.5">
+                      <p>
+                        <strong>{r.preview.customerName}</strong> ({r.preview.customerEmail}
+                        {r.preview.customerDocument ? ` • Doc: ${r.preview.customerDocument}` : ''}
+                        {r.preview.customerPhone ? ` • ${r.preview.customerPhone}` : ''})
+                      </p>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Add / Edit Appmax Account Form */}
       <form

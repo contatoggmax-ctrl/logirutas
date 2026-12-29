@@ -171,16 +171,37 @@ export async function appmaxApiFetch<T = unknown>(
   return parsed as T;
 }
 
+export async function fetchAppmaxMerchantInfo(account: AppmaxAccount): Promise<{
+  id: number | string;
+  name: string;
+} | null> {
+  try {
+    const res = await appmaxApiFetch<{
+      data?: { merchant?: { id?: number | string; name?: string } };
+      merchant?: { id?: number | string; name?: string };
+    }>(account, '/v1/merchant', { method: 'GET' });
+    const m = res.data?.merchant || res.merchant;
+    if (m && (m.id || m.name)) {
+      return { id: m.id ?? '', name: String(m.name || '') };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export async function testAppmaxConnection(account: AppmaxAccount): Promise<{
   ok: boolean;
   tokenOk: boolean;
+  merchantId?: string | number;
+  merchantName?: string;
   apiMessage: string;
 }> {
   const fresh = await mintAppmaxAccessToken(account);
   const { apiUrl } = getAppmaxBaseUrls(account.environment);
 
-  // Probe GET /v1/orders/0 to verify Bearer token acceptance against transactional API
-  const probe = await fetch(`${apiUrl}/v1/orders/0`, {
+  // 1. Official OpenAPI merchant identity check: GET /v1/merchant returns the exact store id & name!
+  const merchantRes = await fetch(`${apiUrl}/v1/merchant`, {
     method: 'GET',
     headers: {
       Authorization: `Bearer ${fresh.accessToken}`,
@@ -189,13 +210,35 @@ export async function testAppmaxConnection(account: AppmaxAccount): Promise<{
     cache: 'no-store'
   });
 
-  if (probe.status === 401 || probe.status === 403) {
-    const txt = await probe.text().catch(() => '');
-    return {
-      ok: false,
-      tokenOk: true,
-      apiMessage: `Token OAuth2 emitido, mas a API transacional recusou (${probe.status}). Verifique se o Client ID/Secret são credenciais do Merchant/Loja na Appmax (${txt.slice(0, 120)}).`
+  if (merchantRes.ok) {
+    const mJson = (await merchantRes.json().catch(() => ({}))) as {
+      data?: { merchant?: { id?: number; name?: string } };
     };
+    const m = mJson.data?.merchant;
+    if (m?.name) {
+      return {
+        ok: true,
+        tokenOk: true,
+        merchantId: m.id,
+        merchantName: m.name,
+        apiMessage: `Conectado à loja Appmax "${m.name}" (ID #${m.id ?? '?'})! Token válido até ${new Date(
+          fresh.expiresAtIso
+        ).toLocaleTimeString('pt-BR')}.`
+      };
+    }
+  }
+
+  if (merchantRes.status === 401 || merchantRes.status === 403 || merchantRes.status === 404) {
+    const errJson = (await merchantRes.json().catch(() => ({}))) as { message?: string };
+    if (merchantRes.status === 401 || merchantRes.status === 403) {
+      return {
+        ok: false,
+        tokenOk: true,
+        apiMessage: `Token emitido, mas a API recusou (${merchantRes.status}: ${
+          errJson.message || 'sem permissão'
+        }). Use o Client ID e Secret do Merchant gerados em API → Credenciais.`
+      };
+    }
   }
 
   return {
@@ -230,20 +273,18 @@ export async function pushTrackingCodeToAppmax(
   const numericOrderId = /^\d+$/.test(rawOrderId) ? Number(rawOrderId) : rawOrderId;
   const company = (shippingCompany || 'LogiRutas').trim();
 
+  // Official OpenAPI TrackingCodeRequest schema requires { order_id: integer, shipping_tracking_code: string }
   const payloads: Array<Record<string, unknown>> = [
     {
       order_id: numericOrderId,
-      tracking_code: trackingCode,
+      shipping_tracking_code: trackingCode
+    },
+    {
+      order_id: numericOrderId,
+      shipping_tracking_code: trackingCode,
       delivery_tracking_code: trackingCode,
+      tracking_code: trackingCode,
       shipping_company: company
-    },
-    {
-      order_id: numericOrderId,
-      delivery_tracking_code: trackingCode
-    },
-    {
-      order_id: numericOrderId,
-      tracking_code: trackingCode
     }
   ];
 
@@ -257,7 +298,6 @@ export async function pushTrackingCodeToAppmax(
     } catch (err) {
       lastErr = err instanceof Error ? err : new Error(String(err));
       const msg = lastErr.message.toLowerCase();
-      // Only retry alternate schema when validation rejects field shape (400/422)
       if (!msg.includes('(422)') && !msg.includes('(400)')) {
         throw lastErr;
       }

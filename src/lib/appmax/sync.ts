@@ -63,8 +63,28 @@ export function extractAppmaxOrderPreview(
   rawData: Record<string, unknown>,
   fallbackCountry: CountryCode = 'AR'
 ) {
-  const orderId = pickStr(rawData.id, rawData.order_id, rawData.code);
-  const status = pickStr(rawData.status, rawData.order_status) || 'desconhecido';
+  // Support both GET /v1/orders/{id} envelope ({ order: { id, status, metadata }, customer: {...} }) and flat webhook payload
+  const nestedOrder =
+    rawData.order && typeof rawData.order === 'object'
+      ? (rawData.order as Record<string, unknown>)
+      : {};
+  const metadataObj =
+    (nestedOrder.metadata && typeof nestedOrder.metadata === 'object'
+      ? (nestedOrder.metadata as Record<string, unknown>)
+      : null) ||
+    (rawData.metadata && typeof rawData.metadata === 'object'
+      ? (rawData.metadata as Record<string, unknown>)
+      : null) ||
+    {};
+
+  const orderId = pickStr(nestedOrder.id, rawData.id, rawData.order_id, rawData.code);
+  const status = pickStr(nestedOrder.status, rawData.status, rawData.order_status) || 'desconhecido';
+  const shopifyOrderIdFromMeta = pickStr(
+    metadataObj.shopify_order_id,
+    metadataObj.shopifyOrderId,
+    metadataObj.order_id
+  );
+
   const customerObj =
     rawData.customer && typeof rawData.customer === 'object'
       ? (rawData.customer as Record<string, unknown>)
@@ -108,8 +128,8 @@ export function extractAppmaxOrderPreview(
 
   const street = pickStr(addressObj.street, addressObj.address_street, addressObj.line_1, rawData.street);
   const num = pickStr(addressObj.street_number, addressObj.number, rawData.number);
-  const city = pickStr(addressObj.city, addressObj.address_city, rawData.city) || 'Capital';
-  const state = pickStr(addressObj.state, addressObj.uf, rawData.state, rawData.uf) || fallbackCountry;
+  const city = pickStr(addressObj.city, addressObj.address_city, rawData.city);
+  const state = pickStr(addressObj.state, addressObj.uf, rawData.state, rawData.uf);
   const postcode = pickStr(addressObj.postcode, addressObj.zip_code, rawData.postcode);
   const rawCountry = pickStr(addressObj.country, rawData.country);
   const countryCode = inferLatamCountry(rawCountry, `${city} ${state}`, customerPhone || '', fallbackCountry);
@@ -124,13 +144,19 @@ export function extractAppmaxOrderPreview(
       .map((p) => `${Math.max(1, Number(p.qty || p.quantity || 1))}x ${pickStr(p.name, p.title) || 'Produto'}`)
       .join(' | ') || 'Produto padrão';
 
-  const addressSummary = [street ? (num ? `${street}, ${num}` : street) : '', `${city}/${state}`, postcode ? `CP: ${postcode}` : '']
-    .filter(Boolean)
-    .join(' — ');
+  const addressSummary =
+    [
+      street ? (num ? `${street}, ${num}` : street) : '',
+      city || state ? `${city || 'Capital'}/${state || countryCode}` : '',
+      postcode ? `CP: ${postcode}` : ''
+    ]
+      .filter(Boolean)
+      .join(' — ') || 'Endereço via API / Loja vinculada';
 
   return {
     orderId,
     status,
+    shopifyOrderIdFromMeta: shopifyOrderIdFromMeta || null,
     customerName,
     customerEmail,
     customerPhone,
@@ -138,6 +164,92 @@ export function extractAppmaxOrderPreview(
     countryCode,
     addressSummary,
     productsSummary
+  };
+}
+
+export async function findMatchingShipmentForAppmaxPreview(
+  preview: ReturnType<typeof extractAppmaxOrderPreview>
+): Promise<{
+  alreadyImported: boolean;
+  existingTrackingCode: string | null;
+  matchReason: string | null;
+  appmaxSyncStatus: string | null;
+}> {
+  const db = await getDb();
+
+  if (preview.orderId) {
+    const byGw = await db.execute({
+      sql: 'SELECT tracking_code, appmax_sync_status FROM shipments WHERE gateway_order_id = ? LIMIT 1',
+      args: [preview.orderId]
+    });
+    if (byGw.rows.length > 0) {
+      return {
+        alreadyImported: true,
+        existingTrackingCode: String(byGw.rows[0].tracking_code),
+        matchReason: 'ID Appmax',
+        appmaxSyncStatus: byGw.rows[0].appmax_sync_status ? String(byGw.rows[0].appmax_sync_status) : null
+      };
+    }
+  }
+
+  if (preview.shopifyOrderIdFromMeta) {
+    const byShop = await db.execute({
+      sql: 'SELECT tracking_code, appmax_sync_status FROM shipments WHERE shopify_order_id = ? LIMIT 1',
+      args: [preview.shopifyOrderIdFromMeta]
+    });
+    if (byShop.rows.length > 0) {
+      return {
+        alreadyImported: true,
+        existingTrackingCode: String(byShop.rows[0].tracking_code),
+        matchReason: 'Shopify Metadata',
+        appmaxSyncStatus: byShop.rows[0].appmax_sync_status ? String(byShop.rows[0].appmax_sync_status) : null
+      };
+    }
+  }
+
+  if (preview.customerEmail && preview.customerEmail !== 'cliente@comprador.com') {
+    const byEmail = await db.execute({
+      sql: `SELECT tracking_code, appmax_sync_status FROM shipments
+            WHERE LOWER(customer_email) = ?
+              AND (gateway_order_id IS NULL OR gateway_order_id = '')
+              AND id NOT LIKE 'ship-demo-%'
+            ORDER BY created_at DESC LIMIT 1`,
+      args: [preview.customerEmail]
+    });
+    if (byEmail.rows.length > 0) {
+      return {
+        alreadyImported: true,
+        existingTrackingCode: String(byEmail.rows[0].tracking_code),
+        matchReason: 'E-mail Shopify/Painel',
+        appmaxSyncStatus: byEmail.rows[0].appmax_sync_status ? String(byEmail.rows[0].appmax_sync_status) : null
+      };
+    }
+  }
+
+  if (preview.customerDocument) {
+    const byDoc = await db.execute({
+      sql: `SELECT tracking_code, appmax_sync_status FROM shipments
+            WHERE customer_document = ?
+              AND (gateway_order_id IS NULL OR gateway_order_id = '')
+              AND id NOT LIKE 'ship-demo-%'
+            ORDER BY created_at DESC LIMIT 1`,
+      args: [preview.customerDocument]
+    });
+    if (byDoc.rows.length > 0) {
+      return {
+        alreadyImported: true,
+        existingTrackingCode: String(byDoc.rows[0].tracking_code),
+        matchReason: 'Documento/CPF',
+        appmaxSyncStatus: byDoc.rows[0].appmax_sync_status ? String(byDoc.rows[0].appmax_sync_status) : null
+      };
+    }
+  }
+
+  return {
+    alreadyImported: false,
+    existingTrackingCode: null,
+    matchReason: null,
+    appmaxSyncStatus: null
   };
 }
 
@@ -151,6 +263,7 @@ export async function importAppmaxOrderPayload(
   }
 ): Promise<{
   created: boolean;
+  linkedExisting?: boolean;
   shipmentId: string;
   trackingCode: string;
   orderId: string;
@@ -159,10 +272,28 @@ export async function importAppmaxOrderPayload(
   appmaxError?: string;
 }> {
   const db = await getDb();
-  const orderId = pickStr(rawData.id, rawData.order_id, rawData.code);
+  const nestedOrder =
+    rawData.order && typeof rawData.order === 'object'
+      ? (rawData.order as Record<string, unknown>)
+      : {};
+  const metadataObj =
+    (nestedOrder.metadata && typeof nestedOrder.metadata === 'object'
+      ? (nestedOrder.metadata as Record<string, unknown>)
+      : null) ||
+    (rawData.metadata && typeof rawData.metadata === 'object'
+      ? (rawData.metadata as Record<string, unknown>)
+      : null) ||
+    {};
+
+  const orderId = pickStr(nestedOrder.id, rawData.id, rawData.order_id, rawData.code);
   if (!orderId) {
     throw new Error('Pedido Appmax sem ID identificador.');
   }
+
+  const shopifyOrderIdFromMeta = pickStr(
+    metadataObj.shopify_order_id,
+    metadataObj.shopifyOrderId
+  );
 
   // Extract customer & nested address cleanly across all Appmax payload shapes
   const customerObj =
@@ -215,35 +346,118 @@ export async function importAppmaxOrderPayload(
   );
   const customerDocument = rawDoc ? rawDoc.replace(/\D/g, '') || rawDoc : null;
 
-  // Deduplicate by Appmax gateway_order_id (prevents duplicating orders imported from Shopify or text)
-  const existing = await db.execute({
+  const shouldPush =
+    options?.forcePushTracking !== undefined
+      ? options.forcePushTracking
+      : account.autoPushTracking;
+
+  // 1. Smart Cross-Match: find existing shipment by gateway_order_id, metadata.shopify_order_id, customer_email, or customer_document!
+  let existingRow: Record<string, unknown> | null = null;
+
+  const byGw = await db.execute({
     sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status
           FROM shipments
           WHERE gateway_order_id = ?
           LIMIT 1`,
     args: [orderId]
   });
+  if (byGw.rows.length > 0) {
+    existingRow = byGw.rows[0] as unknown as Record<string, unknown>;
+  }
 
-  if (existing.rows.length > 0) {
-    const existingId = String(existing.rows[0].id);
-    const existingCode = String(existing.rows[0].tracking_code);
+  if (!existingRow && shopifyOrderIdFromMeta) {
+    const byShopId = await db.execute({
+      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status
+            FROM shipments
+            WHERE shopify_order_id = ?
+            LIMIT 1`,
+      args: [shopifyOrderIdFromMeta]
+    });
+    if (byShopId.rows.length > 0) {
+      existingRow = byShopId.rows[0] as unknown as Record<string, unknown>;
+    }
+  }
+
+  if (!existingRow && customerEmail && customerEmail !== 'cliente@comprador.com') {
+    const byEmail = await db.execute({
+      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status
+            FROM shipments
+            WHERE LOWER(customer_email) = ?
+              AND (gateway_order_id IS NULL OR gateway_order_id = '')
+              AND id NOT LIKE 'ship-demo-%'
+            ORDER BY created_at DESC
+            LIMIT 1`,
+      args: [customerEmail]
+    });
+    if (byEmail.rows.length > 0) {
+      existingRow = byEmail.rows[0] as unknown as Record<string, unknown>;
+    }
+  }
+
+  if (!existingRow && customerDocument) {
+    const byDoc = await db.execute({
+      sql: `SELECT id, tracking_code, appmax_account_id, appmax_sync_status
+            FROM shipments
+            WHERE customer_document = ?
+              AND (gateway_order_id IS NULL OR gateway_order_id = '')
+              AND id NOT LIKE 'ship-demo-%'
+            ORDER BY created_at DESC
+            LIMIT 1`,
+      args: [customerDocument]
+    });
+    if (byDoc.rows.length > 0) {
+      existingRow = byDoc.rows[0] as unknown as Record<string, unknown>;
+    }
+  }
+
+  if (existingRow) {
+    const existingId = String(existingRow.id);
+    const existingCode = String(existingRow.tracking_code);
     await db
       .execute({
         sql: `UPDATE shipments
-              SET appmax_account_id = COALESCE(appmax_account_id, ?),
+              SET gateway_order_id = ?,
+                  appmax_account_id = COALESCE(appmax_account_id, ?),
                   customer_document = COALESCE(customer_document, ?)
               WHERE id = ?`,
-        args: [account.id, customerDocument, existingId]
+        args: [orderId, account.id, customerDocument, existingId]
       })
       .catch(() => {});
 
+    let appmaxSynced = String(existingRow.appmax_sync_status || '') === 'SYNCED';
+    let appmaxError: string | undefined;
+
+    if (shouldPush && !appmaxSynced) {
+      const settings = await getPortalSettings();
+      try {
+        await pushTrackingCodeToAppmax(account, orderId, existingCode, settings.brandName);
+        appmaxSynced = true;
+        await db.execute({
+          sql: `UPDATE shipments
+                SET appmax_sync_status = 'SYNCED', appmax_sync_error = NULL, updated_at = ?
+                WHERE id = ?`,
+          args: [new Date().toISOString(), existingId]
+        });
+      } catch (err) {
+        appmaxError = err instanceof Error ? err.message : 'Erro ao enviar rastreio à Appmax';
+        await db.execute({
+          sql: `UPDATE shipments
+                SET appmax_sync_status = 'ERROR', appmax_sync_error = ?, updated_at = ?
+                WHERE id = ?`,
+          args: [appmaxError, new Date().toISOString(), existingId]
+        });
+      }
+    }
+
     return {
       created: false,
+      linkedExisting: true,
       shipmentId: existingId,
       trackingCode: existingCode,
       orderId,
       emailSent: false,
-      appmaxSynced: String(existing.rows[0].appmax_sync_status || '') === 'SYNCED'
+      appmaxSynced,
+      appmaxError
     };
   }
 
@@ -456,10 +670,6 @@ export async function importAppmaxOrderPayload(
 
   let appmaxSynced = false;
   let appmaxError: string | undefined;
-  const shouldPush =
-    options?.forcePushTracking !== undefined
-      ? options.forcePushTracking
-      : account.autoPushTracking;
 
   if (shouldPush) {
     try {
