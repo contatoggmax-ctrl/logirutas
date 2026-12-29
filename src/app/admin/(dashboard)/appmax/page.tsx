@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import {
   Plug,
@@ -30,7 +30,7 @@ import {
 } from '@/lib/types';
 import { COUNTRY_LIST } from '@/lib/constants/countries';
 import { ALL_STATUSES, STATUS_METADATA } from '@/lib/constants/statuses';
-import { formatDateTimePt } from '@/lib/utils/dates';
+import { extractOrderDateHintsFromText, formatDateTimePt } from '@/lib/utils/dates';
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
 import { AppmaxCsvExportModal } from '@/components/admin/AppmaxCsvExportModal';
@@ -56,6 +56,7 @@ interface BatchOrderRow {
   preview?: {
     orderId: string;
     status: string;
+    orderCreatedAt?: string | null;
     customerName: string;
     customerEmail: string;
     customerPhone: string | null;
@@ -146,6 +147,9 @@ export default function AdminAppmaxPage() {
   const [dateFrom, setDateFrom] = useState<string>('');
   const [dateTo, setDateTo] = useState<string>('');
   const [syncingRealDates, setSyncingRealDates] = useState<boolean>(false);
+  const [autoDateSyncProgress, setAutoDateSyncProgress] = useState<string | null>(null);
+  const autoCheckedDateIdsRef = useRef<Set<string>>(new Set());
+  const autoDateSyncRunningRef = useRef<boolean>(false);
   const [selectedShipmentIds, setSelectedShipmentIds] = useState<string[]>([]);
   const [busyShipmentId, setBusyShipmentId] = useState<string | null>(null);
   const [bulkTableBusy, setBulkTableBusy] = useState(false);
@@ -263,6 +267,11 @@ export default function AdminAppmaxPage() {
   );
   const inFileDuplicateCount = allInputOrderLines.length - parsedInputIds.length;
 
+  const parsedDateHints = useMemo(
+    () => extractOrderDateHintsFromText(rawIdsInput),
+    [rawIdsInput]
+  );
+
   useEffect(() => {
     if (parsedInputIds.length === 0) {
       setExistingPanelMap({});
@@ -278,7 +287,8 @@ export default function AdminAppmaxPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             action: 'CHECK_DUPLICATES',
-            orderIds: parsedInputIds
+            orderIds: parsedInputIds,
+            orderDateHints: parsedDateHints
           })
         });
         const data = await res.json();
@@ -286,6 +296,9 @@ export default function AdminAppmaxPage() {
           const inPanel = data.existingInPanel || {};
           setExistingPanelMap(inPanel);
           setPreExistingBeforeBatchMap(inPanel);
+          if (Object.keys(parsedDateHints).length > 0) {
+            loadAppmaxShipments();
+          }
         }
       } catch {
         // ignore transient network failure
@@ -298,7 +311,7 @@ export default function AdminAppmaxPage() {
       clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [parsedInputIds]);
+  }, [parsedInputIds, parsedDateHints]);
 
   const alreadyInPanelIds = useMemo(
     () => parsedInputIds.filter((id) => Boolean(existingPanelMap[id])),
@@ -552,6 +565,7 @@ export default function AdminAppmaxPage() {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             orderIds: slice.join(','),
+            orderDateHints: parsedDateHints,
             accountId: selectedAccountId,
             previewOnly,
             allowOfflineFallback: true,
@@ -776,23 +790,101 @@ export default function AdminAppmaxPage() {
     }
   };
 
+  // Automatically backfill the REAL Appmax purchase date (order_created_at) on load for any existing Appmax shipments
+  useEffect(() => {
+    if (accounts.length === 0 || autoDateSyncRunningRef.current) return;
+    let cancelled = false;
+
+    const runAutoBackfill = async () => {
+      autoDateSyncRunningRef.current = true;
+      let totalUpdated = 0;
+      let totalChecked = 0;
+
+      try {
+        for (let round = 0; round < 10; round++) {
+          if (cancelled) break;
+          const excludeIds = Array.from(autoCheckedDateIdsRef.current);
+          const res = await fetch('/api/admin/appmax/sync-dates', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ excludeIds })
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.ok || Number(data.checkedCount || 0) === 0) {
+            break;
+          }
+
+          const checkedIds: string[] = Array.isArray(data.checkedIds) ? data.checkedIds : [];
+          for (const id of checkedIds) {
+            autoCheckedDateIdsRef.current.add(id);
+          }
+
+          totalChecked += Number(data.checkedCount || 0);
+          totalUpdated += Number(data.updatedCount || 0);
+
+          if (!cancelled) {
+            setAutoDateSyncProgress(
+              `Buscando data real da compra na Appmax (${totalUpdated} sincronizada(s) de ${totalChecked} consultada(s))...`
+            );
+            if (Number(data.updatedCount || 0) > 0) {
+              await loadAppmaxShipments();
+            }
+          }
+
+          if (!data.hasMore) break;
+        }
+      } catch {
+        // Ignore transient failure
+      } finally {
+        autoDateSyncRunningRef.current = false;
+        if (!cancelled) {
+          setAutoDateSyncProgress(null);
+        }
+      }
+    };
+
+    runAutoBackfill();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accounts.length]);
+
   const handleSyncRealOrderDates = async () => {
     setSyncingRealDates(true);
     try {
-      const res = await fetch('/api/admin/appmax/sync-dates', { method: 'POST' });
-      const data = await res.json();
-      if (!res.ok) {
-        toast(data.error || 'Erro ao buscar datas reais na Appmax.', 'error');
-        return;
+      autoCheckedDateIdsRef.current.clear();
+      let totalUpdated = 0;
+      const seen: string[] = [];
+      for (let round = 0; round < 6; round++) {
+        const res = await fetch('/api/admin/appmax/sync-dates', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ forceAll: true, excludeIds: seen })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          toast(data.error || 'Erro ao buscar datas reais na Appmax.', 'error');
+          return;
+        }
+        const checkedIds: string[] = Array.isArray(data.checkedIds) ? data.checkedIds : [];
+        if (checkedIds.length === 0) break;
+        seen.push(...checkedIds);
+        totalUpdated += Number(data.updatedCount || 0);
+        if (!data.hasMore) break;
       }
-      if (data.updatedCount > 0) {
+
+      if (totalUpdated > 0) {
         toast(
-          `${data.updatedCount} pedido(s) atualizados com a data real da compra na Appmax!`,
+          `${totalUpdated} pedido(s) sincronizados com a data real da compra na Appmax!`,
           'success'
         );
         await loadAppmaxShipments();
       } else {
-        toast('Todas as guias conectadas já estão com a data real sincronizada!', 'info');
+        toast(
+          'Nenhum pedido encontrado nas APIs conectadas. Conecte a API da loja dona desses pedidos ou cole a lista da Appmax com datas.',
+          'info'
+        );
       }
     } finally {
       setSyncingRealDates(false);
@@ -1732,6 +1824,9 @@ export default function AdminAppmaxPage() {
                       {r.ok && r.preview ? (
                         <span className="text-slate-600 truncate">
                           {r.preview.customerName} ({r.preview.customerEmail})
+                          {r.preview.orderCreatedAt
+                            ? ` · Compra Appmax: ${formatDateTimePt(r.preview.orderCreatedAt)}`
+                            : ''}
                         </span>
                       ) : !r.ok ? (
                         <span className="text-rose-600 truncate">{r.error}</span>
@@ -1831,12 +1926,12 @@ export default function AdminAppmaxPage() {
             </div>
           </div>
 
-          {/* Date Range Filter: Do dia X até dia X */}
+          {/* Date Range Filter: Data REAL em que o pedido foi feito na Appmax */}
           <div className="pt-2 border-t border-slate-200/70 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5 text-xs">
               <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-slate-700 mr-1">
                 <Calendar className="w-3.5 h-3.5 text-slate-500" />
-                Período do pedido:
+                Data da compra na Appmax:
               </span>
 
               <input
@@ -1932,12 +2027,20 @@ export default function AdminAppmaxPage() {
             </div>
           </div>
 
+          {autoDateSyncProgress && (
+            <div className="rounded border border-blue-200 bg-blue-50 px-3 py-1.5 text-[11px] text-blue-900 flex items-center gap-2">
+              <RefreshCw className="w-3 h-3 animate-spin shrink-0" />
+              <span>{autoDateSyncProgress}</span>
+            </div>
+          )}
+
           {(dateFrom || dateTo) && (
             <div className="rounded border border-emerald-200 bg-emerald-50/80 px-3 py-1.5 text-[11px] text-emerald-950 flex flex-wrap items-center justify-between gap-2">
               <span>
-                <strong>Filtro de datas ativo:</strong> exibindo apenas os{' '}
-                <strong>{shipments.length}</strong> pedido(s) feitos neste período. Qualquer edição
-                em massa afeta somente esta lista, sem mexer nos pedidos recentes fora dessas datas.
+                <strong>Filtrando pela data da compra na Appmax:</strong> exibindo apenas os{' '}
+                <strong>{shipments.length}</strong> pedido(s) comprados na Appmax neste período (não
+                usa a data do painel). Qualquer edição em massa altera somente esses pedidos, sem
+                mexer nos recentes fora dessas datas.
               </span>
             </div>
           )}
@@ -2063,9 +2166,22 @@ export default function AdminAppmaxPage() {
                         </div>
 
                         <p className="text-[11px] font-mono text-slate-500 mt-0.5 truncate">
-                          #{s.gatewayOrderId || '—'} ·{' '}
-                          {formatDateTimePt(s.orderCreatedAt || s.createdAt)}
+                          #{s.gatewayOrderId || '—'}
                           {storeName ? ` · ${storeName}` : ''}
+                        </p>
+                        <p className="text-[10px] text-slate-600 mt-0.5 truncate">
+                          {s.orderCreatedAt ? (
+                            <>
+                              Compra Appmax:{' '}
+                              <strong className="font-semibold text-slate-800">
+                                {formatDateTimePt(s.orderCreatedAt)}
+                              </strong>
+                            </>
+                          ) : (
+                            <span className="text-slate-400">
+                              Data Appmax: loja sem API conectada
+                            </span>
+                          )}
                         </p>
 
                         <div className="mt-1">

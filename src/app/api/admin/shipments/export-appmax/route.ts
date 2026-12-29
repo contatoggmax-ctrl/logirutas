@@ -297,12 +297,16 @@ export async function POST(req: NextRequest) {
       if (days === 'CUSTOM') {
         const fromIso = dateBoundaryToUtcIso(dateFrom, false);
         const toIso = dateBoundaryToUtcIso(dateTo, true);
+        // For Appmax shipments, filter strictly by real Appmax purchase date (order_created_at), never by panel processing date!
+        const dateExpr =
+          "CASE WHEN (s.gateway_order_id IS NOT NULL AND s.gateway_order_id != '') OR s.appmax_account_id IS NOT NULL THEN s.order_created_at ELSE COALESCE(s.order_created_at, s.created_at) END";
+        clauses.push(`${dateExpr} IS NOT NULL`);
         if (fromIso) {
-          clauses.push('COALESCE(s.order_created_at, s.created_at) >= ?');
+          clauses.push(`${dateExpr} >= ?`);
           args.push(fromIso);
         }
         if (toIso) {
-          clauses.push('COALESCE(s.order_created_at, s.created_at) <= ?');
+          clauses.push(`${dateExpr} <= ?`);
           args.push(toIso);
         }
       } else if (days !== 'ALL') {
@@ -433,7 +437,7 @@ export async function POST(req: NextRequest) {
           cityState,
           address: addressFull,
           store: storeLabelName,
-          createdAt: String(r.created_at || '').slice(0, 10)
+          createdAt: String(r.order_created_at || r.created_at || '').slice(0, 10)
         };
 
         lines.push(

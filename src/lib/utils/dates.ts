@@ -194,18 +194,18 @@ export function calculateEstimatedDelivery(
 /**
  * Parses Appmax / Shopify / pasted Brazilian-Argentine timestamps into UTC ISO strings.
  * Examples handled:
- *  - "2026-12-23T18:54:00.000000Z"
- *  - "2026-12-23 18:54:00" (Appmax BRT UTC-3)
- *  - "23/12/2026 18:54" or "23/12/2026, às 18:54" (BRT UTC-3)
+ *  - "2026-12-23T18:54:00.000000Z" (ISO with microseconds)
+ *  - "2026-12-23 18:54:00" or "2026-12-23 18:54:00.000000" (Appmax BRT UTC-3)
+ *  - "23/12/2026 18:54" / "23/12/2026, às 18:54" / "23/12/2026 18h54" (BRT UTC-3)
  */
 export function parseExternalOrderDateToIso(raw: unknown): string | null {
   if (!raw) return null;
   const s = String(raw).trim();
   if (!s) return null;
 
-  // DD/MM/YYYY [às] HH:mm[:ss]
+  // DD/MM/YYYY [às] HH[:h]mm[:ss]
   const brMatch = s.match(
-    /^(\d{2})\/(\d{2})\/(\d{4})(?:[,\s]+(?:às\s+)?(\d{2}):(\d{2})(?::(\d{2}))?)?/i
+    /^(\d{2})\/(\d{2})\/(\d{4})(?:[,\s]+(?:às\s+)?(\d{2})[:h](\d{2})(?::(\d{2}))?)?/i
   );
   if (brMatch) {
     const [, dd, mm, yyyy, hh = '12', min = '00', sec = '00'] = brMatch;
@@ -213,19 +213,73 @@ export function parseExternalOrderDateToIso(raw: unknown): string | null {
     if (!Number.isNaN(d.getTime())) return d.toISOString();
   }
 
-  // YYYY-MM-DD HH:mm[:ss] without timezone -> Appmax BRT (-03:00)
-  const sqlMatch = s.match(/^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2}(?::\d{2})?)$/);
+  // YYYY-MM-DD[T ]HH:mm[:ss][.ffffff] WITHOUT timezone -> Appmax BRT (-03:00)
+  const sqlMatch = s.match(
+    /^(\d{4}-\d{2}-\d{2})[T\s](\d{2}:\d{2}(?::\d{2})?)(?:\.\d+)?$/
+  );
   if (sqlMatch) {
     const timeStr = sqlMatch[2].length === 5 ? `${sqlMatch[2]}:00` : sqlMatch[2];
     const d = new Date(`${sqlMatch[1]}T${timeStr}-03:00`);
     if (!Number.isNaN(d.getTime())) return d.toISOString();
   }
 
-  const parsed = new Date(s);
+  // Normalize 6-digit microseconds before Z or offset (e.g. "2026-12-23T21:54:00.000000Z")
+  const normalizedIso = s.replace(/\.(\d{3})\d+(Z|[+-]\d{2}:?\d{2})$/i, '.$1$2');
+  const parsed = new Date(normalizedIso);
   if (!Number.isNaN(parsed.getTime())) {
     return parsed.toISOString();
   }
   return null;
+}
+
+/**
+ * Extracts per-order Appmax purchase date hints from text copied directly from the Appmax screen
+ * (e.g. "138016042 \n Manuel Oscar Ribeiro \n mrosc13@gmail.com \n 29/12/2026 13:48"
+ *  or "Pedido #137514411 ... 23/12/2026, às 18:54").
+ */
+export function extractOrderDateHintsFromText(raw: string): Record<string, string> {
+  const hints: Record<string, string> = {};
+  if (!raw || !raw.trim()) return hints;
+
+  const idRegex = /(?:^|[\s,;|#"'])(\d{5,15})(?=$|[\s,;|"'])/g;
+  const matches: Array<{ id: string; start: number; end: number }> = [];
+  let m: RegExpExecArray | null;
+  while ((m = idRegex.exec(raw)) !== null) {
+    matches.push({
+      id: m[1],
+      start: m.index,
+      end: m.index + m[0].length
+    });
+  }
+
+  for (let i = 0; i < matches.length; i++) {
+    const cur = matches[i];
+    const nextStart = i + 1 < matches.length ? matches[i + 1].start : raw.length;
+    const windowText = raw.slice(cur.end, Math.min(nextStart, cur.end + 450));
+
+    const brDateMatch = windowText.match(
+      /(\d{2}\/\d{2}\/\d{4}(?:[,\s]+(?:às\s+)?\d{2}[:h]\d{2}(?::\d{2})?)?)/i
+    );
+    if (brDateMatch?.[1]) {
+      const iso = parseExternalOrderDateToIso(brDateMatch[1]);
+      if (iso) {
+        hints[cur.id] = iso;
+        continue;
+      }
+    }
+
+    const isoDateMatch = windowText.match(
+      /(\d{4}-\d{2}-\d{2}[T\s]\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:?\d{2})?)/
+    );
+    if (isoDateMatch?.[1]) {
+      const iso = parseExternalOrderDateToIso(isoDateMatch[1]);
+      if (iso) {
+        hints[cur.id] = iso;
+      }
+    }
+  }
+
+  return hints;
 }
 
 /**

@@ -29,6 +29,22 @@ export async function POST(req: NextRequest) {
 
     const db = await getDb();
 
+    // If pasted text from Appmax carried real Appmax purchase dates, backfill order_created_at on matching shipments immediately
+    const orderDateHints =
+      body.orderDateHints && typeof body.orderDateHints === 'object'
+        ? (body.orderDateHints as Record<string, string>)
+        : {};
+    for (const [hintOrderId, hintIso] of Object.entries(orderDateHints)) {
+      if (hintOrderId && hintIso) {
+        await db
+          .execute({
+            sql: 'UPDATE shipments SET order_created_at = COALESCE(order_created_at, ?) WHERE gateway_order_id = ?',
+            args: [hintIso, hintOrderId]
+          })
+          .catch(() => {});
+      }
+    }
+
     // Query existing shipments in chunks of 200 SQL parameters
     const existingInPanel: Record<
       string,

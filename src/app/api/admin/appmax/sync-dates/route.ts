@@ -1,19 +1,9 @@
-import { NextResponse } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { listAppmaxAccounts } from '@/lib/db/queries';
 import { fetchAppmaxOrderById } from '@/lib/appmax/client';
-import { parseExternalOrderDateToIso } from '@/lib/utils/dates';
+import { extractAppmaxOrderCreatedIso } from '@/lib/appmax/sync';
 import { AppmaxAccount } from '@/lib/types';
-
-function pickStr(...vals: Array<unknown>): string {
-  for (const v of vals) {
-    if (v !== undefined && v !== null) {
-      const s = String(v).trim();
-      if (s && s !== 'null' && s !== 'undefined') return s;
-    }
-  }
-  return '';
-}
 
 async function resolveOrderDateAcrossAccounts(
   accounts: AppmaxAccount[],
@@ -30,17 +20,7 @@ async function resolveOrderDateAcrossAccounts(
   for (const acc of ordered) {
     try {
       const rawData = await fetchAppmaxOrderById(acc, orderId);
-      const nestedOrder =
-        rawData.order && typeof rawData.order === 'object'
-          ? (rawData.order as Record<string, unknown>)
-          : {};
-      const rawDate = pickStr(
-        nestedOrder.created_at,
-        rawData.created_at,
-        nestedOrder.paid_at,
-        rawData.paid_at
-      );
-      const parsed = parseExternalOrderDateToIso(rawDate);
+      const parsed = extractAppmaxOrderCreatedIso(rawData);
       if (parsed) {
         return { dateIso: parsed, accountId: acc.id };
       }
@@ -51,7 +31,7 @@ async function resolveOrderDateAcrossAccounts(
   return null;
 }
 
-export async function POST() {
+export async function POST(req: NextRequest) {
   try {
     const accounts = (await listAppmaxAccounts()).filter((a) => a.isActive);
     if (accounts.length === 0) {
@@ -61,29 +41,59 @@ export async function POST() {
       );
     }
 
-    const db = await getDb();
-    const res = await db.execute(
-      `SELECT id, gateway_order_id, appmax_account_id
-       FROM shipments
-       WHERE gateway_order_id IS NOT NULL
-         AND gateway_order_id != ''
-         AND order_created_at IS NULL
-       ORDER BY created_at DESC
-       LIMIT 150`
-    );
+    const body = await req.json().catch(() => ({}));
+    const excludeIds: string[] = Array.isArray(body.excludeIds)
+      ? body.excludeIds
+          .map((x: unknown) => String(x || '').trim())
+          .filter(Boolean)
+          .slice(0, 500)
+      : [];
+    const forceAll = body.forceAll === true;
 
-    const rows = res.rows;
+    const db = await getDb();
+
+    const clauses: string[] = [
+      'gateway_order_id IS NOT NULL',
+      "gateway_order_id != ''"
+    ];
+    const args: string[] = [];
+
+    if (!forceAll) {
+      clauses.push('order_created_at IS NULL');
+    }
+    if (excludeIds.length > 0) {
+      const placeholders = excludeIds.map(() => '?').join(', ');
+      clauses.push(`id NOT IN (${placeholders})`);
+      args.push(...excludeIds);
+    }
+
+    const batchLimit = forceAll ? 80 : 30;
+    const res = await db.execute({
+      sql: `SELECT id, gateway_order_id, appmax_account_id
+            FROM shipments
+            WHERE ${clauses.join(' AND ')}
+            ORDER BY created_at DESC
+            LIMIT ${batchLimit + 1}`,
+      args
+    });
+
+    const hasMore = res.rows.length > batchLimit;
+    const rows = res.rows.slice(0, batchLimit);
+
     if (rows.length === 0) {
       return NextResponse.json({
         ok: true,
         checkedCount: 0,
-        updatedCount: 0
+        updatedCount: 0,
+        checkedIds: [],
+        hasMore: false
       });
     }
 
     let cursor = 0;
     let updatedCount = 0;
-    const CONCURRENCY = 3;
+    const checkedIds: string[] = rows.map((r) => String(r.id));
+    const CONCURRENCY = 4;
 
     const workers = Array.from({ length: Math.min(CONCURRENCY, rows.length) }, async () => {
       while (cursor < rows.length) {
@@ -112,11 +122,13 @@ export async function POST() {
     return NextResponse.json({
       ok: true,
       checkedCount: rows.length,
-      updatedCount
+      updatedCount,
+      checkedIds,
+      hasMore
     });
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : 'Erro ao sincronizar datas reais dos pedidos.';
+      err instanceof Error ? err.message : 'Erro ao sincronizar datas reais dos pedidos na Appmax.';
     return NextResponse.json({ error: message }, { status: 500 });
   }
 }

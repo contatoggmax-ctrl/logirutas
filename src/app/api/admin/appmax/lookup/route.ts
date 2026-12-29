@@ -6,6 +6,7 @@ import {
   listAppmaxAccounts
 } from '@/lib/db/queries';
 import { normalizeCountryCode } from '@/lib/constants/countries';
+import { extractOrderDateHintsFromText } from '@/lib/utils/dates';
 import { fetchAppmaxOrderById } from '@/lib/appmax/client';
 import {
   AppmaxBatchPresetOverrides,
@@ -119,6 +120,14 @@ export async function POST(req: NextRequest) {
 
     const body = await req.json();
     const rawIds = String(body.orderIds || '');
+    const clientHints =
+      body.orderDateHints && typeof body.orderDateHints === 'object'
+        ? (body.orderDateHints as Record<string, string>)
+        : {};
+    const orderDateHints: Record<string, string> = {
+      ...extractOrderDateHintsFromText(rawIds),
+      ...clientHints
+    };
     const parsedIds = Array.from(
       new Set(
         rawIds
@@ -278,6 +287,14 @@ export async function POST(req: NextRequest) {
 
         if (localRes.rows.length > 0) {
           const lr = localRes.rows[0];
+          if (orderDateHints[orderId]) {
+            await db
+              .execute({
+                sql: 'UPDATE shipments SET order_created_at = COALESCE(order_created_at, ?) WHERE id = ?',
+                args: [orderDateHints[orderId], String(lr.id)]
+              })
+              .catch(() => {});
+          }
           const code = String(lr.tracking_code);
           const cName = String(lr.customer_name || `Pedido #${orderId}`);
           const cEmail =
@@ -358,7 +375,8 @@ export async function POST(req: NextRequest) {
         const offlineCreated = await ensureOfflineShipmentForAppmaxId(
           orderId,
           fallbackAcc,
-          presetOverrides
+          presetOverrides,
+          orderDateHints[orderId] || null
         );
         return {
           orderId,
@@ -384,6 +402,14 @@ export async function POST(req: NextRequest) {
           apiOrder,
           presetOverrides.countryCode || account.defaultCountry
         );
+        if (preview.orderCreatedAt) {
+          await db
+            .execute({
+              sql: 'UPDATE shipments SET order_created_at = ? WHERE gateway_order_id = ?',
+              args: [preview.orderCreatedAt, orderId]
+            })
+            .catch(() => {});
+        }
         const match = await findMatchingShipmentForAppmaxPreview(preview);
         return {
           orderId,
@@ -410,7 +436,8 @@ export async function POST(req: NextRequest) {
           forcePushTracking:
             pushTrackingOverride !== undefined ? pushTrackingOverride : account.autoPushTracking,
           pushValueMode,
-          presetOverrides
+          presetOverrides,
+          orderDateHintIso: orderDateHints[orderId] || null
         });
         return {
           orderId,

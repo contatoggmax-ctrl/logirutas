@@ -503,15 +503,30 @@ export async function listShipments(filters: ShipmentFilterOptions = {}): Promis
       args.push(filters.appmaxSyncStatus);
     }
   }
+  // Strictly filter Appmax orders by their real Appmax purchase date (order_created_at) — NEVER by panel processing date (created_at)
   const fromIso = dateBoundaryToUtcIso(filters.dateFrom, false);
-  if (fromIso) {
-    clauses.push('COALESCE(s.order_created_at, s.created_at) >= ?');
-    args.push(fromIso);
-  }
   const toIso = dateBoundaryToUtcIso(filters.dateTo, true);
-  if (toIso) {
-    clauses.push('COALESCE(s.order_created_at, s.created_at) <= ?');
-    args.push(toIso);
+  if (fromIso || toIso) {
+    if (filters.appmaxOnly) {
+      clauses.push('s.order_created_at IS NOT NULL');
+      if (fromIso) {
+        clauses.push('s.order_created_at >= ?');
+        args.push(fromIso);
+      }
+      if (toIso) {
+        clauses.push('s.order_created_at <= ?');
+        args.push(toIso);
+      }
+    } else {
+      if (fromIso) {
+        clauses.push('COALESCE(s.order_created_at, s.created_at) >= ?');
+        args.push(fromIso);
+      }
+      if (toIso) {
+        clauses.push('COALESCE(s.order_created_at, s.created_at) <= ?');
+        args.push(toIso);
+      }
+    }
   }
 
   if (filters.search && filters.search.trim()) {

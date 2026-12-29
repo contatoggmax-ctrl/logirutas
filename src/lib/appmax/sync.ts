@@ -62,6 +62,30 @@ function inferLatamCountry(
   return fallback;
 }
 
+export function extractAppmaxOrderCreatedIso(rawData: Record<string, unknown>): string | null {
+  const nestedOrder =
+    rawData.order && typeof rawData.order === 'object'
+      ? (rawData.order as Record<string, unknown>)
+      : {};
+  const rawDate = pickStr(
+    nestedOrder.created_at,
+    nestedOrder.createdAt,
+    rawData.created_at,
+    rawData.createdAt,
+    nestedOrder.order_date,
+    rawData.order_date,
+    nestedOrder.date,
+    rawData.date,
+    nestedOrder.paid_at,
+    rawData.paid_at,
+    nestedOrder.approved_at,
+    rawData.approved_at,
+    nestedOrder.integrated_at,
+    rawData.integrated_at
+  );
+  return parseExternalOrderDateToIso(rawDate);
+}
+
 export function extractAppmaxOrderPreview(
   rawData: Record<string, unknown>,
   fallbackCountry: CountryCode = 'AR'
@@ -159,6 +183,7 @@ export function extractAppmaxOrderPreview(
   return {
     orderId,
     status,
+    orderCreatedAt: extractAppmaxOrderCreatedIso(rawData),
     shopifyOrderIdFromMeta: shopifyOrderIdFromMeta || null,
     customerName,
     customerEmail,
@@ -324,6 +349,7 @@ export async function importAppmaxOrderPayload(
     forcePushTracking?: boolean;
     pushValueMode?: 'CODE' | 'LINK';
     presetOverrides?: AppmaxBatchPresetOverrides;
+    orderDateHintIso?: string | null;
   }
 ): Promise<{
   created: boolean;
@@ -331,6 +357,7 @@ export async function importAppmaxOrderPayload(
   shipmentId: string;
   trackingCode: string;
   orderId: string;
+  orderCreatedAt?: string | null;
   customerName: string;
   customerEmail: string;
   customerDocument: string | null;
@@ -357,13 +384,8 @@ export async function importAppmaxOrderPayload(
     throw new Error('Pedido Appmax sem ID identificador.');
   }
 
-  const rawOrderDate = pickStr(
-    nestedOrder.created_at,
-    rawData.created_at,
-    nestedOrder.paid_at,
-    rawData.paid_at
-  );
-  const parsedOrderDateIso = parseExternalOrderDateToIso(rawOrderDate);
+  const parsedOrderDateIso =
+    extractAppmaxOrderCreatedIso(rawData) || options?.orderDateHintIso || null;
 
   const shopifyOrderIdFromMeta = pickStr(
     metadataObj.shopify_order_id,
@@ -490,13 +512,14 @@ export async function importAppmaxOrderPayload(
     const existingCode = String(existingRow.tracking_code);
     const ov = options?.presetOverrides;
 
+    // Always prefer the real Appmax purchase date when available
     await db
       .execute({
         sql: `UPDATE shipments
               SET gateway_order_id = ?,
                   appmax_account_id = COALESCE(appmax_account_id, ?),
                   customer_document = COALESCE(customer_document, ?),
-                  order_created_at = COALESCE(order_created_at, ?)
+                  order_created_at = COALESCE(?, order_created_at)
               WHERE id = ?`,
         args: [orderId, account.id, customerDocument, parsedOrderDateIso, existingId]
       })
@@ -747,7 +770,7 @@ export async function importAppmaxOrderPayload(
       estimatedMin,
       estimatedMax,
       `Pedido ${orderNumberLabel} recebido direto via API/Webhook Appmax (${account.accountLabel}).`,
-      parsedOrderDateIso || nowIso,
+      parsedOrderDateIso,
       nowIso,
       nowIso
     ]
@@ -889,7 +912,8 @@ export async function importAppmaxOrderPayload(
 export async function ensureOfflineShipmentForAppmaxId(
   rawOrderId: string,
   fallbackAccount: AppmaxAccount | null,
-  presetOverrides?: AppmaxBatchPresetOverrides
+  presetOverrides?: AppmaxBatchPresetOverrides,
+  orderDateHintIso?: string | null
 ): Promise<{
   created: boolean;
   linkedExisting?: boolean;
@@ -914,6 +938,14 @@ export async function ensureOfflineShipmentForAppmaxId(
 
   if (existingRes.rows.length > 0) {
     const r = existingRes.rows[0];
+    if (orderDateHintIso) {
+      await db
+        .execute({
+          sql: 'UPDATE shipments SET order_created_at = COALESCE(order_created_at, ?) WHERE id = ?',
+          args: [orderDateHintIso, String(r.id)]
+        })
+        .catch(() => {});
+    }
     return {
       created: false,
       linkedExisting: true,
@@ -969,8 +1001,8 @@ export async function ensureOfflineShipmentForAppmaxId(
       customer_name, customer_email, customer_phone, customer_document, gateway_order_id,
       address_line1, address_line2, neighborhood, city, state, postal_code,
       shipping_model_id, current_status, auto_progression, partner_handoff_enabled, absent_retry_enabled,
-      estimated_min, estimated_max, internal_notes, created_at, updated_at, delivered_at
-    ) VALUES (?, ?, ?, NULL, NULL, ?, 'MANUAL', NULL, NULL, ?, 'PENDING', NULL, ?, ?, NULL, NULL, ?, 'Dirección confirmada en pedido', NULL, 'Centro', 'Capital', ?, NULL, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, NULL)`,
+      estimated_min, estimated_max, internal_notes, order_created_at, created_at, updated_at, delivered_at
+    ) VALUES (?, ?, ?, NULL, NULL, ?, 'MANUAL', NULL, NULL, ?, 'PENDING', NULL, ?, ?, NULL, NULL, ?, 'Dirección confirmada en pedido', NULL, 'Centro', 'Capital', ?, NULL, ?, 'PREPARING', 1, ?, ?, ?, ?, ?, ?, ?, ?, NULL)`,
     args: [
       shipmentId,
       trackingCode,
@@ -987,6 +1019,7 @@ export async function ensureOfflineShipmentForAppmaxId(
       estimatedMin,
       estimatedMax,
       `Guia gerada em lote para o pedido Appmax ${orderNumberLabel}.`,
+      orderDateHintIso || null,
       nowIso,
       nowIso
     ]
