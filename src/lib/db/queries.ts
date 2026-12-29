@@ -139,6 +139,8 @@ export function mapAppmaxAccount(row: Row): AppmaxAccount {
   return {
     id: String(row.id),
     accountLabel: String(row.account_label),
+    merchantId: row.merchant_id ? String(row.merchant_id) : null,
+    merchantName: row.merchant_name ? String(row.merchant_name) : null,
     clientId: String(row.client_id),
     clientSecret: String(row.client_secret),
     externalId: row.external_id ? String(row.external_id) : null,

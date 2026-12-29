@@ -19,15 +19,29 @@ export async function POST(
       return NextResponse.json({ error: res.apiMessage, ...res }, { status: 400 });
     }
 
-    if (res.merchantName && (!account.accountLabel || account.accountLabel === 'Appmax Principal')) {
-      const detectedLabel = res.merchantId
-        ? `${res.merchantName} (#${res.merchantId})`
-        : res.merchantName;
+    if (res.merchantName || res.merchantId) {
       const db = await getDb();
+      const shouldAutoRename =
+        res.merchantName && (!account.accountLabel || account.accountLabel === 'Appmax Principal');
+      const nextLabel = shouldAutoRename
+        ? res.merchantId
+          ? `${res.merchantName} (#${res.merchantId})`
+          : res.merchantName!
+        : account.accountLabel;
+
       await db
         .execute({
-          sql: 'UPDATE appmax_accounts SET account_label = ? WHERE id = ?',
-          args: [detectedLabel, account.id]
+          sql: `UPDATE appmax_accounts
+                SET account_label = ?,
+                    merchant_id = COALESCE(?, merchant_id),
+                    merchant_name = COALESCE(?, merchant_name)
+                WHERE id = ?`,
+          args: [
+            nextLabel,
+            res.merchantId !== undefined ? String(res.merchantId) : null,
+            res.merchantName || null,
+            account.id
+          ]
         })
         .catch(() => {});
     }

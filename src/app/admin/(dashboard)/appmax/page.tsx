@@ -149,6 +149,7 @@ export default function AdminAppmaxPage() {
   const [autoPushTracking, setAutoPushTracking] = useState(true);
   const [savingAccount, setSavingAccount] = useState(false);
   const [testingAccountId, setTestingAccountId] = useState<string | null>(null);
+  const [deduping, setDeduping] = useState(false);
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
@@ -245,9 +246,32 @@ export default function AdminAppmaxPage() {
   );
 
   const accountLabelMap = useMemo(
-    () => new Map(accounts.map((a) => [a.id, a.accountLabel])),
+    () =>
+      new Map(
+        accounts.map((a) => [
+          a.id,
+          a.merchantName && !a.accountLabel.toLowerCase().includes(a.merchantName.toLowerCase())
+            ? `${a.accountLabel} (${a.merchantName})`
+            : a.accountLabel
+        ])
+      ),
     [accounts]
   );
+
+  const duplicateStoresSummary = useMemo(() => {
+    const counts = new Map<string, { title: string; count: number }>();
+    for (const acc of accounts) {
+      const key = acc.merchantId
+        ? `m:${acc.environment}:${acc.merchantId}`
+        : `c:${acc.environment}:${acc.clientId.trim().toLowerCase()}`;
+      const title = acc.merchantName
+        ? `${acc.merchantName} (#${acc.merchantId})`
+        : acc.accountLabel;
+      const cur = counts.get(key);
+      counts.set(key, { title, count: (cur?.count || 0) + 1 });
+    }
+    return Array.from(counts.values()).filter((x) => x.count > 1);
+  }, [accounts]);
 
   // Metrics computed from Appmax shipments
   const appmaxMetrics = useMemo(() => {
@@ -659,13 +683,41 @@ export default function AdminAppmaxPage() {
         return;
       }
       toast(
-        editingId ? 'Loja Appmax atualizada!' : 'Loja Appmax conectada com sucesso!',
-        'success'
+        data.message ||
+          (editingId ? 'Loja Appmax atualizada!' : 'Loja Appmax conectada com sucesso!'),
+        data.mergedDuplicate ? 'info' : 'success'
       );
       resetAccountForm();
       await loadAccountsAndCatalog();
     } finally {
       setSavingAccount(false);
+    }
+  };
+
+  const handleDeduplicateAccounts = async () => {
+    setDeduping(true);
+    try {
+      const res = await fetch('/api/admin/appmax/deduplicate', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        toast(data.error || 'Erro ao verificar lojas duplicadas.', 'error');
+        return;
+      }
+      setSelectedAccountId('ALL');
+      await Promise.all([loadAccountsAndCatalog(), loadAppmaxShipments()]);
+      if (data.removedCount > 0) {
+        toast(
+          `${data.removedCount} conexão(ões) repetida(s) unificada(s)! Agora você tem ${data.remainingCount} loja(s) única(s) limpa(s).`,
+          'success'
+        );
+      } else {
+        toast(
+          `Tudo limpo! Nenhuma loja duplicada — todas as ${data.remainingCount} conexão(ões) são de lojas diferentes na Appmax.`,
+          'success'
+        );
+      }
+    } finally {
+      setDeduping(false);
     }
   };
 
@@ -740,6 +792,32 @@ export default function AdminAppmaxPage() {
         </div>
       </div>
 
+      {/* Automatic Duplicate Store Warning Banner */}
+      {duplicateStoresSummary.length > 0 && (
+        <div className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 text-amber-700 mt-0.5 shrink-0" />
+            <div className="text-xs text-amber-950">
+              <p className="font-bold">
+                Detectamos loja(s) repetida(s) conectadas mais de uma vez:{' '}
+                {duplicateStoresSummary.map((d) => `${d.title} (${d.count}x)`).join(', ')}
+              </p>
+              <p className="text-[11px] text-amber-800 mt-0.5">
+                Clique ao lado para unificar automaticamente sem perder nenhum pedido ou configuração.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={deduping}
+            onClick={handleDeduplicateAccounts}
+            className="h-8 px-3.5 rounded-md bg-amber-700 hover:bg-amber-800 text-white text-xs font-bold cursor-pointer shrink-0 disabled:opacity-50"
+          >
+            {deduping ? 'Unificando...' : 'Unificar Lojas Duplicadas Agora'}
+          </button>
+        </div>
+      )}
+
       {/* Store Selector Bar */}
       {accounts.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5 bg-white border border-slate-200 rounded-lg p-1.5">
@@ -754,20 +832,30 @@ export default function AdminAppmaxPage() {
           >
             Todas as Lojas Appmax ({accounts.length})
           </button>
-          {accounts.map((acc) => (
-            <button
-              key={acc.id}
-              type="button"
-              onClick={() => setSelectedAccountId(acc.id)}
-              className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
-                selectedAccountId === acc.id
-                  ? 'bg-slate-900 text-white'
-                  : 'text-slate-600 hover:bg-slate-100'
-              }`}
-            >
-              {acc.accountLabel}
-            </button>
-          ))}
+          {accounts.map((acc) => {
+            const officialSub =
+              acc.merchantName &&
+              !acc.accountLabel.toLowerCase().includes(acc.merchantName.toLowerCase())
+                ? ` • Real: ${acc.merchantName}`
+                : acc.merchantId && !acc.accountLabel.includes(String(acc.merchantId))
+                  ? ` (#${acc.merchantId})`
+                  : '';
+            return (
+              <button
+                key={acc.id}
+                type="button"
+                onClick={() => setSelectedAccountId(acc.id)}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  selectedAccountId === acc.id
+                    ? 'bg-slate-900 text-white'
+                    : 'text-slate-600 hover:bg-slate-100'
+                }`}
+              >
+                {acc.accountLabel}
+                {officialSub}
+              </button>
+            );
+          })}
         </div>
       )}
 
@@ -856,10 +944,21 @@ export default function AdminAppmaxPage() {
           </form>
 
           {accounts.length > 0 && (
-            <div className="border-t border-slate-100 pt-3 space-y-2">
-              <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
-                Lojas Conectadas ({accounts.length})
-              </p>
+            <div className="border-t border-slate-100 pt-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider">
+                  Lojas Conectadas ({accounts.length}) — Identidade Oficial Verificada na Appmax
+                </p>
+                <button
+                  type="button"
+                  disabled={deduping}
+                  onClick={handleDeduplicateAccounts}
+                  className="h-7 inline-flex items-center gap-1.5 rounded border border-slate-300 bg-white hover:bg-slate-50 px-2.5 text-[11px] font-semibold text-slate-800 cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`w-3 h-3 ${deduping ? 'animate-spin' : ''}`} />
+                  {deduping ? 'Verificando...' : 'Verificar & Limpar Lojas Duplicadas'}
+                </button>
+              </div>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
                 {accounts.map((acc) => {
                   const whUrl = `${originUrl}/api/webhooks/appmax/${acc.id}`;
@@ -869,10 +968,21 @@ export default function AdminAppmaxPage() {
                       className="rounded-md border border-slate-200 p-3 flex flex-col justify-between gap-2 bg-slate-50/50"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
+                        <div className="min-w-0 space-y-1">
                           <p className="text-xs font-bold text-slate-900 truncate">
                             {acc.accountLabel}
                           </p>
+                          {acc.merchantName || acc.merchantId ? (
+                            <span className="inline-flex items-center gap-1 rounded bg-emerald-50 border border-emerald-200 px-2 py-0.5 text-[11px] font-semibold text-emerald-800">
+                              <ShieldCheck className="w-3 h-3" />
+                              Loja Real na Appmax: {acc.merchantName || 'Identificada'}
+                              {acc.merchantId ? ` (ID #${acc.merchantId})` : ''}
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1 rounded bg-amber-50 border border-amber-200 px-2 py-0.5 text-[11px] font-medium text-amber-800">
+                              Clique em &ldquo;Testar&rdquo; para revelar o nome oficial na Appmax
+                            </span>
+                          )}
                           <p className="text-[11px] font-mono text-slate-500 truncate">
                             Client ID: {acc.clientId}
                           </p>

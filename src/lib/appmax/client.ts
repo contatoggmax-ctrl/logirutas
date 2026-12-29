@@ -171,6 +171,75 @@ export async function appmaxApiFetch<T = unknown>(
   return parsed as T;
 }
 
+export async function probeAppmaxCredentials(
+  clientId: string,
+  clientSecret: string,
+  environment: 'production' | 'sandbox' = 'production'
+): Promise<{
+  accessToken: string;
+  expiresAtIso: string;
+  merchantId: string | null;
+  merchantName: string | null;
+}> {
+  const { authUrl, apiUrl } = getAppmaxBaseUrls(environment);
+  const res = await fetch(`${authUrl}/oauth2/token`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/x-www-form-urlencoded',
+      Accept: 'application/json'
+    },
+    body: new URLSearchParams({
+      grant_type: 'client_credentials',
+      client_id: clientId.trim(),
+      client_secret: clientSecret.trim()
+    }).toString(),
+    cache: 'no-store'
+  });
+
+  const data = (await res.json().catch(() => ({}))) as AppmaxOAuthResponse;
+  if (!res.ok || !data.access_token) {
+    const errMsg =
+      data.error_description || data.message || data.error || res.statusText || 'Credenciais inválidas';
+    throw new Error(`Credenciais recusadas pela Appmax (${res.status}): ${errMsg}`);
+  }
+
+  const expiresInSec = Number(data.expires_in || 3600);
+  const expiresAtIso = new Date(Date.now() + expiresInSec * 1000).toISOString();
+
+  let merchantId: string | null = null;
+  let merchantName: string | null = null;
+  try {
+    const mRes = await fetch(`${apiUrl}/v1/merchant`, {
+      method: 'GET',
+      headers: {
+        Authorization: `Bearer ${data.access_token}`,
+        Accept: 'application/json'
+      },
+      cache: 'no-store'
+    });
+    if (mRes.ok) {
+      const mJson = (await mRes.json().catch(() => ({}))) as {
+        data?: { merchant?: { id?: number | string; name?: string } };
+        merchant?: { id?: number | string; name?: string };
+      };
+      const m = mJson.data?.merchant || mJson.merchant;
+      if (m) {
+        if (m.id !== undefined && m.id !== null) merchantId = String(m.id);
+        if (m.name) merchantName = String(m.name).trim();
+      }
+    }
+  } catch {
+    // Keep token even if merchant endpoint is unavailable
+  }
+
+  return {
+    accessToken: data.access_token,
+    expiresAtIso,
+    merchantId,
+    merchantName
+  };
+}
+
 export async function fetchAppmaxMerchantInfo(account: AppmaxAccount): Promise<{
   id: number | string;
   name: string;
@@ -182,7 +251,16 @@ export async function fetchAppmaxMerchantInfo(account: AppmaxAccount): Promise<{
     }>(account, '/v1/merchant', { method: 'GET' });
     const m = res.data?.merchant || res.merchant;
     if (m && (m.id || m.name)) {
-      return { id: m.id ?? '', name: String(m.name || '') };
+      const idStr = m.id !== undefined && m.id !== null ? String(m.id) : '';
+      const nameStr = String(m.name || '').trim();
+      const db = await getDb();
+      await db
+        .execute({
+          sql: 'UPDATE appmax_accounts SET merchant_id = COALESCE(?, merchant_id), merchant_name = COALESCE(?, merchant_name) WHERE id = ?',
+          args: [idStr || null, nameStr || null, account.id]
+        })
+        .catch(() => {});
+      return { id: idStr, name: nameStr };
     }
     return null;
   } catch {

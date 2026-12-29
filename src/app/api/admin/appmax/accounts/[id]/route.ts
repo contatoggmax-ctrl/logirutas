@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import { getAppmaxAccountById } from '@/lib/db/queries';
+import { probeAppmaxCredentials } from '@/lib/appmax/client';
 
 export async function PATCH(
   req: NextRequest,
@@ -16,17 +17,52 @@ export async function PATCH(
     const body = await req.json();
     const db = await getDb();
 
+    const nextClientId =
+      body.clientId !== undefined ? String(body.clientId).trim() : existing.clientId;
     const nextSecret =
       body.clientSecret && String(body.clientSecret).trim() && !String(body.clientSecret).includes('••••')
         ? String(body.clientSecret).trim()
         : existing.clientSecret;
+    const nextEnv =
+      body.environment === 'sandbox'
+        ? 'sandbox'
+        : body.environment === 'production'
+          ? 'production'
+          : existing.environment;
     const credentialsChanged =
-      (body.clientId && String(body.clientId).trim() !== existing.clientId) ||
-      nextSecret !== existing.clientSecret;
+      nextClientId !== existing.clientId ||
+      nextSecret !== existing.clientSecret ||
+      nextEnv !== existing.environment;
+
+    let nextMerchantId = existing.merchantId || null;
+    let nextMerchantName = existing.merchantName || null;
+
+    if (credentialsChanged) {
+      const probed = await probeAppmaxCredentials(nextClientId, nextSecret, nextEnv);
+      nextMerchantId = probed.merchantId;
+      nextMerchantName = probed.merchantName;
+
+      if (nextMerchantId) {
+        const dupRes = await db.execute({
+          sql: 'SELECT id, account_label FROM appmax_accounts WHERE id != ? AND merchant_id = ? AND environment = ? LIMIT 1',
+          args: [id, nextMerchantId, nextEnv]
+        });
+        if (dupRes.rows.length > 0) {
+          return NextResponse.json(
+            {
+              error: `A loja Appmax "${nextMerchantName || nextMerchantId}" já está conectada em "${dupRes.rows[0].account_label}". Não é necessário cadastrá-la duas vezes!`
+            },
+            { status: 409 }
+          );
+        }
+      }
+    }
 
     await db.execute({
       sql: `UPDATE appmax_accounts
             SET account_label = ?,
+                merchant_id = ?,
+                merchant_name = ?,
                 client_id = ?,
                 client_secret = ?,
                 external_id = ?,
@@ -46,7 +82,9 @@ export async function PATCH(
             WHERE id = ?`,
       args: [
         body.accountLabel !== undefined ? String(body.accountLabel).trim() : existing.accountLabel,
-        body.clientId !== undefined ? String(body.clientId).trim() : existing.clientId,
+        nextMerchantId,
+        nextMerchantName,
+        nextClientId,
         nextSecret,
         body.externalId !== undefined ? (body.externalId ? String(body.externalId).trim() : null) : existing.externalId,
         body.webhookSecret !== undefined ? String(body.webhookSecret).trim() : existing.webhookSecret,

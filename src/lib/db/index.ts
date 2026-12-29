@@ -252,7 +252,9 @@ export async function getDb(): Promise<Client> {
         'ALTER TABLE shipments ADD COLUMN gateway_order_id TEXT',
         'ALTER TABLE shipments ADD COLUMN appmax_account_id TEXT',
         'ALTER TABLE shipments ADD COLUMN appmax_sync_status TEXT',
-        'ALTER TABLE shipments ADD COLUMN appmax_sync_error TEXT'
+        'ALTER TABLE shipments ADD COLUMN appmax_sync_error TEXT',
+        'ALTER TABLE appmax_accounts ADD COLUMN merchant_id TEXT',
+        'ALTER TABLE appmax_accounts ADD COLUMN merchant_name TEXT'
       ];
       for (const alt of alterStatements) {
         try {

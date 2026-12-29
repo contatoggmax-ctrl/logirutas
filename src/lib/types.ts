@@ -109,6 +109,8 @@ export type AppmaxSyncStatus = 'PENDING' | 'SYNCED' | 'ERROR';
 export interface AppmaxAccount {
   id: string;
   accountLabel: string;
+  merchantId?: string | null;
+  merchantName?: string | null;
   clientId: string;
   clientSecret: string;
   externalId: string | null;
