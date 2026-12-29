@@ -3,18 +3,28 @@
 import React, { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, ArrowRight } from 'lucide-react';
+import { CountryCode } from '@/lib/types';
+import { COUNTRY_OPERATIONS_ES } from '@/lib/constants/corporateContentEs';
+import { usePublicCorporate } from './PublicCorporateShell';
 
 export function PublicSearchForm({
   initialCode = '',
-  primaryColor = '#0f172a'
+  primaryColor = '#0f172a',
+  countryOverride
 }: {
   initialCode?: string;
   primaryColor?: string;
   compact?: boolean;
+  countryOverride?: CountryCode;
 }) {
   const [code, setCode] = useState(initialCode);
   const [loading, setLoading] = useState(false);
   const router = useRouter();
+  const { selectedCountry } = usePublicCorporate();
+
+  const activeCountry = countryOverride || selectedCountry || 'AR';
+  const exampleCode =
+    COUNTRY_OPERATIONS_ES[activeCountry]?.guideFormatExample || 'ARDJJD3132';
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -33,7 +43,7 @@ export function PublicSearchForm({
             type="text"
             value={code}
             onChange={(e) => setCode(e.target.value.toUpperCase())}
-            placeholder="N.º de guía (ej. MX81823477HA)"
+            placeholder={`N.º de guía (ej. ${exampleCode})`}
             aria-label="Número de guía"
             className="w-full h-11 rounded-md border border-slate-300 bg-white pl-10 pr-3.5 text-slate-900 placeholder:text-slate-400 font-mono text-sm font-medium tracking-wider focus:outline-none focus:border-slate-900 focus:ring-1 focus:ring-slate-900 uppercase transition-colors"
             required

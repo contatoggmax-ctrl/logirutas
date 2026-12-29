@@ -30,8 +30,8 @@ export async function GET(
             brandSubtitleEs: settings.brandSubtitleEs,
             primaryColor: settings.primaryColor,
             logoUrl: settings.logoUrl,
-            supportWhatsapp: settings.supportWhatsapp,
-            supportEmail: settings.supportEmail
+            supportWhatsapp: null,
+            supportEmail: null
           }
         },
         { status: 404 }
@@ -105,8 +105,8 @@ export async function GET(
         brandSubtitleEs: settings.brandSubtitleEs,
         primaryColor: settings.primaryColor,
         logoUrl: settings.logoUrl,
-        supportWhatsapp: settings.supportWhatsapp,
-        supportEmail: settings.supportEmail
+        supportWhatsapp: null,
+        supportEmail: null
       },
       refund: shipment.refundData
         ? {
