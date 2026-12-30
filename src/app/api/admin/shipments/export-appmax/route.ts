@@ -19,7 +19,12 @@ import {
 import { dateBoundaryToUtcIso } from '@/lib/utils/dates';
 
 type MatchKey = 'EMAIL' | 'ORDER_ID' | 'SHOPIFY_ID' | 'CPF' | 'FULL_EXCEL' | 'CUSTOM';
-type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY' | 'ONLY_NEW_APPMAX';
+type ExportScope =
+  | 'SELECTED'
+  | 'ALL'
+  | 'SYNCED_ONLY'
+  | 'ONLY_NEW_APPMAX'
+  | 'ALREADY_PROCESSED_APPMAX';
 type TrackingFormat = 'CODE' | 'LINK' | 'CODE_AND_LINK';
 type SortBy =
   | 'NEWEST'
@@ -291,6 +296,8 @@ export async function POST(req: NextRequest) {
         clauses.push("(s.shopify_sync_status = 'SYNCED' OR s.shopify_sync_status = 'MANUAL')");
       } else if (scope === 'ONLY_NEW_APPMAX') {
         clauses.push("(s.appmax_sync_status IS NULL OR s.appmax_sync_status != 'SYNCED')");
+      } else if (scope === 'ALREADY_PROCESSED_APPMAX') {
+        clauses.push("s.appmax_sync_status = 'SYNCED'");
       }
       if (days === 'CUSTOM') {
         const fromIso = dateBoundaryToUtcIso(dateFrom, false);

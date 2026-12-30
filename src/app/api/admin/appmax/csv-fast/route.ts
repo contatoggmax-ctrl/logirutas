@@ -53,6 +53,9 @@ export async function POST(req: NextRequest) {
         customerName: string;
         customerEmail: string;
         customerDocument: string;
+        productsSummary: string;
+        currentStatus: string;
+        orderCreatedAt: string;
         appmaxSynced: boolean;
       }
     > = {};
@@ -66,9 +69,18 @@ export async function POST(req: NextRequest) {
 
       const [shipRes, csvRes] = await Promise.all([
         db.execute({
-          sql: `SELECT gateway_order_id, tracking_code, customer_name, customer_email, customer_document, appmax_sync_status
-                FROM shipments
-                WHERE gateway_order_id IN (${placeholders})`,
+          sql: `SELECT s.gateway_order_id, s.tracking_code, s.customer_name, s.customer_email,
+                       s.customer_document, s.appmax_sync_status, s.current_status,
+                       COALESCE(s.order_created_at, s.created_at) AS effective_order_date,
+                       (SELECT GROUP_CONCAT(
+                          si.quantity || 'x ' || si.product_name_es_snapshot ||
+                          COALESCE(' (' || NULLIF(si.variant_label, '') || ')', ''),
+                          ' | '
+                        )
+                        FROM shipment_items si
+                        WHERE si.shipment_id = s.id) AS products_summary
+                FROM shipments s
+                WHERE s.gateway_order_id IN (${placeholders})`,
           args: slice
         }),
         db.execute({
@@ -91,6 +103,9 @@ export async function POST(req: NextRequest) {
           customerDocument: r.customer_document
             ? String(r.customer_document).replace(/\D/g, '')
             : '',
+          productsSummary: String(r.products_summary || ''),
+          currentStatus: String(r.current_status || ''),
+          orderCreatedAt: String(r.effective_order_date || ''),
           appmaxSynced: String(r.appmax_sync_status || '') === 'SYNCED'
         };
       }
@@ -123,6 +138,9 @@ export async function POST(req: NextRequest) {
         customerName: string;
         customerEmail: string;
         customerDocument: string;
+        productsSummary: string;
+        currentStatus: string;
+        orderCreatedAt: string;
         appmaxSynced: boolean;
         source: 'PANEL' | 'CSV_CACHE' | 'NEW_CSV_ONLY';
       }
@@ -138,6 +156,9 @@ export async function POST(req: NextRequest) {
           customerName: existingInPanel[oid].customerName,
           customerEmail: existingInPanel[oid].customerEmail,
           customerDocument: existingInPanel[oid].customerDocument,
+          productsSummary: existingInPanel[oid].productsSummary,
+          currentStatus: existingInPanel[oid].currentStatus,
+          orderCreatedAt: existingInPanel[oid].orderCreatedAt,
           appmaxSynced: existingInPanel[oid].appmaxSynced,
           source: 'PANEL'
         };
@@ -150,6 +171,9 @@ export async function POST(req: NextRequest) {
           customerName: '',
           customerEmail: '',
           customerDocument: '',
+          productsSummary: '',
+          currentStatus: '',
+          orderCreatedAt: '',
           appmaxSynced: false,
           source: 'CSV_CACHE'
         };
@@ -186,6 +210,9 @@ export async function POST(req: NextRequest) {
         customerName: '',
         customerEmail: '',
         customerDocument: '',
+        productsSummary: '',
+        currentStatus: '',
+        orderCreatedAt: '',
         appmaxSynced: false,
         source: 'NEW_CSV_ONLY'
       };

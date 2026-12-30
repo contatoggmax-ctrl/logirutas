@@ -19,7 +19,13 @@ import {
 } from '@/lib/constants/exportColumns';
 
 type MatchKey = 'ORDER_ID' | 'EMAIL' | 'CPF' | 'SHOPIFY_ID' | 'CUSTOM';
-type ExportScope = 'SELECTED' | 'ALL' | 'SYNCED_ONLY' | 'ONLY_NEW_APPMAX';
+type ExportScope =
+  | 'SELECTED'
+  | 'ALL'
+  | 'SYNCED_ONLY'
+  | 'ONLY_NEW_APPMAX'
+  | 'ALREADY_PROCESSED_APPMAX';
+type TemplateFilterScope = 'ALL' | 'ONLY_NEW' | 'ONLY_PROCESSED';
 type ModalTab = 'DIRECT_EXPORT' | 'COMPLETE_APPMAX_FILE';
 type TrackingFormat = 'CODE' | 'LINK' | 'CODE_AND_LINK';
 type SortBy =
@@ -104,8 +110,8 @@ export function AppmaxCsvExportModal({
   const [baseUrl, setBaseUrl] = useState<string>('https://www.logirutas.com');
   const [appmaxLineIds, setAppmaxLineIds] = useState<string[]>([]);
   const [csvOnlyWithoutPanel, setCsvOnlyWithoutPanel] = useState<boolean>(true);
-  const [downloadOnlyNewTemplate, setDownloadOnlyNewTemplate] = useState<boolean>(
-    Boolean(initialOnlyNew)
+  const [templateFilterScope, setTemplateFilterScope] = useState<TemplateFilterScope>(
+    initialOnlyNew ? 'ONLY_NEW' : 'ALL'
   );
   const [alreadyProcessedByAppmaxId, setAlreadyProcessedByAppmaxId] = useState<
     Record<string, boolean>
@@ -136,7 +142,10 @@ export function AppmaxCsvExportModal({
 
   useEffect(() => {
     if (typeof window !== 'undefined') {
-      setBaseUrl(window.location.origin);
+      const orig = window.location.origin;
+      if (!orig.includes('.vercel.app') && !orig.includes('localhost:')) {
+        setBaseUrl(orig === 'https://logirutas.com' ? 'https://www.logirutas.com' : orig);
+      }
     }
   }, []);
 
@@ -151,7 +160,7 @@ export function AppmaxCsvExportModal({
         setCustomDateTo(initialDateTo || '');
       }
       if (initialOnlyNew !== undefined) {
-        setDownloadOnlyNewTemplate(Boolean(initialOnlyNew));
+        setTemplateFilterScope(initialOnlyNew ? 'ONLY_NEW' : 'ALL');
       }
       if (selectedIds.length > 0) {
         setFilterStoreId(shopifyStoreId || 'ALL');
@@ -379,18 +388,22 @@ export function AppmaxCsvExportModal({
     [storeShipments]
   );
 
-  const activeTemplateLineIds = useMemo(
-    () =>
-      downloadOnlyNewTemplate
-        ? appmaxLineIds.filter((aid) => !alreadyProcessedByAppmaxId[aid])
-        : appmaxLineIds,
-    [appmaxLineIds, downloadOnlyNewTemplate, alreadyProcessedByAppmaxId]
-  );
+  const activeTemplateLineIds = useMemo(() => {
+    if (templateFilterScope === 'ONLY_NEW') {
+      return appmaxLineIds.filter((aid) => !alreadyProcessedByAppmaxId[aid]);
+    }
+    if (templateFilterScope === 'ONLY_PROCESSED') {
+      return appmaxLineIds.filter((aid) => Boolean(alreadyProcessedByAppmaxId[aid]));
+    }
+    return appmaxLineIds;
+  }, [appmaxLineIds, templateFilterScope, alreadyProcessedByAppmaxId]);
 
   const handleDownloadCompletedAppmaxFile = () => {
     if (activeTemplateLineIds.length === 0) {
       toast(
-        'Nenhum pedido novo pendente neste arquivo (todos já foram processados/enviados anteriormente)!',
+        templateFilterScope === 'ONLY_PROCESSED'
+          ? 'Nenhum pedido desta lista foi processado anteriormente ainda!'
+          : 'Nenhum pedido novo pendente neste arquivo (todos já foram processados/enviados anteriormente)!',
         'info'
       );
       return;
@@ -625,10 +638,13 @@ export function AppmaxCsvExportModal({
                       className="w-full h-8 rounded-md border border-slate-300 bg-white px-2 text-xs text-slate-800"
                     >
                       <option value="ALL">Todas</option>
+                      <option value="ALREADY_PROCESSED_APPMAX">
+                        Apenas Já Processados / Liberados na Appmax
+                      </option>
+                      <option value="SYNCED_ONLY">Apenas Já Processados (Shopify / Manual)</option>
                       <option value="ONLY_NEW_APPMAX">
                         Apenas Novos (não enviados p/ Appmax)
                       </option>
-                      <option value="SYNCED_ONLY">Sincronizadas</option>
                       {selectedIds.length > 0 && (
                         <option value="SELECTED">Selecionadas ({selectedIds.length})</option>
                       )}
@@ -831,17 +847,22 @@ export function AppmaxCsvExportModal({
                   </span>
                 </div>
 
-                <label className="inline-flex items-center gap-2 text-xs font-semibold text-emerald-800 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={downloadOnlyNewTemplate}
-                    onChange={(e) => setDownloadOnlyNewTemplate(e.target.checked)}
-                    className="rounded border-slate-300"
-                  />
-                  <span>
-                    Baixar apenas pedidos NOVOS (não incluir pedidos já processados ou já enviados p/ Appmax)
-                  </span>
-                </label>
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <span className="text-xs font-semibold text-slate-700">Filtrar linhas do CSV:</span>
+                  <select
+                    value={templateFilterScope}
+                    onChange={(e) => setTemplateFilterScope(e.target.value as TemplateFilterScope)}
+                    className="h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
+                  >
+                    <option value="ALL">Todos os pedidos da lista enviada</option>
+                    <option value="ONLY_NEW">
+                      Apenas NOVOS (excluir já processados/enviados)
+                    </option>
+                    <option value="ONLY_PROCESSED">
+                      Apenas JÁ PROCESSADOS desta lista
+                    </option>
+                  </select>
+                </div>
               </div>
 
               <div className="rounded-lg border-2 border-dashed border-slate-300 bg-slate-50 p-4 text-center space-y-2">
@@ -919,9 +940,12 @@ export function AppmaxCsvExportModal({
                     <span className="font-semibold text-slate-800">
                       {activeTemplateLineIds.filter((id) => Boolean(codeByAppmaxId[id])).length} de{' '}
                       {activeTemplateLineIds.length} linha(s) prontas para baixar
-                      {downloadOnlyNewTemplate && appmaxLineIds.length > activeTemplateLineIds.length
+                      {templateFilterScope === 'ONLY_NEW' &&
+                      appmaxLineIds.length > activeTemplateLineIds.length
                         ? ` (${appmaxLineIds.length - activeTemplateLineIds.length} já processadas antes ocultadas)`
-                        : duplicateTemplateLineCount > 0
+                        : templateFilterScope === 'ONLY_PROCESSED'
+                          ? ` (somente pedidos já processados da lista)`
+                          : duplicateTemplateLineCount > 0
                           ? ` (${uniqueAppmaxIds.length} pedidos únicos • ${duplicateTemplateLineCount} repetidas mantidas no CSV)`
                           : ''}
                       :
@@ -999,7 +1023,11 @@ export function AppmaxCsvExportModal({
               className="h-8 inline-flex items-center gap-1.5 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white px-4 text-xs font-semibold cursor-pointer disabled:opacity-40"
             >
               <Download className="w-3.5 h-3.5" />
-              {downloadOnlyNewTemplate ? 'Baixar Apenas Novos' : 'Baixar CSV Completo'} (
+              {templateFilterScope === 'ONLY_NEW'
+                ? 'Baixar Apenas Novos'
+                : templateFilterScope === 'ONLY_PROCESSED'
+                  ? 'Baixar Já Processados'
+                  : 'Baixar CSV Completo'} (
               {activeTemplateLineIds.filter((id) => Boolean(codeByAppmaxId[id])).length}/
               {activeTemplateLineIds.length} linhas)
             </button>

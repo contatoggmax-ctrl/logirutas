@@ -146,6 +146,100 @@ export default function AdminDashboardPage() {
     toast(`Link da guia ${code} copiado.`, 'info');
   };
 
+  const handleDownloadProcessedProductsCsv = (onlySelected = false) => {
+    const baseList = onlySelected
+      ? shipments.filter((s) => selectedIds.includes(s.id))
+      : shipments;
+
+    const processedList = baseList.filter(
+      (s) =>
+        Boolean(s.trackingCode) &&
+        (onlySelected ||
+          s.shopifySyncStatus === 'SYNCED' ||
+          s.shopifySyncStatus === 'MANUAL' ||
+          s.appmaxSyncStatus === 'SYNCED')
+    );
+
+    const target = processedList.length > 0 ? processedList : baseList;
+    if (target.length === 0) {
+      toast('Nenhum pedido processado nesta lista para baixar.', 'error');
+      return;
+    }
+
+    const esc = (v: string) => {
+      const clean = (v || '').replace(/\r?\n/g, ' ').trim();
+      return clean.includes(',') || clean.includes('"')
+        ? `"${clean.replace(/"/g, '""')}"`
+        : clean;
+    };
+
+    const header = [
+      'ID_Pedido',
+      'Produtos_Processados',
+      'Cliente',
+      'Email',
+      'CPF_Documento',
+      'Codigo_Rastreamento',
+      'Link_Rastreamento',
+      'Status',
+      'Pais',
+      'Data_Compra'
+    ].join(',');
+
+    const rows = target.map((s) => {
+      const orderRef = (
+        s.gatewayOrderId ||
+        s.shopifyOrderNumber ||
+        s.shopifyOrderId ||
+        s.trackingCode
+      ).replace(/^#/, '');
+      const prods =
+        (s.items || [])
+          .map(
+            (i) =>
+              `${i.quantity}x ${i.productNameEsSnapshot}${
+                i.variantLabel ? ` (${i.variantLabel})` : ''
+              }`
+          )
+          .join(' | ') || 'Produto padrão';
+      const rawEmail = (s.customerEmail || '').trim();
+      const email = rawEmail === 'cliente@comprador.com' ? '' : rawEmail;
+      const doc = (s.customerDocument || '').toString().replace(/\D/g, '');
+      const statusPt = STATUS_METADATA[s.currentStatus]?.shortPt || s.currentStatus;
+      const dt = (s.orderCreatedAt || s.createdAt || '').slice(0, 10);
+
+      return [
+        orderRef,
+        prods,
+        s.customerName || '',
+        email,
+        doc,
+        s.trackingCode,
+        getPublicLink(s.trackingCode),
+        statusPt,
+        s.countryCode,
+        dt
+      ]
+        .map(esc)
+        .join(',');
+    });
+
+    const blob = new Blob([`\uFEFF${[header, ...rows].join('\n')}`], {
+      type: 'text/csv;charset=utf-8;'
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `pedidos_produtos_processados_${target.length}_${new Date()
+      .toISOString()
+      .slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    toast(`CSV com ${target.length} pedido(s)/produto(s) processados baixado!`, 'success');
+  };
+
   const handleCopySpanishMessage = async (s: Shipment) => {
     if (!settings) return;
     const prodNames =
@@ -498,11 +592,28 @@ export default function AdminDashboardPage() {
               )}
             </div>
 
-            {(dateFrom || dateTo) && (
-              <span className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5">
-                {shipments.length} pedido(s) neste período — alterações só afetam este filtro
-              </span>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {(dateFrom || dateTo) && (
+                <span className="text-[11px] font-medium text-emerald-800 bg-emerald-50 border border-emerald-200 rounded px-2 py-0.5">
+                  {shipments.length} pedido(s) neste período — alterações só afetam este filtro
+                </span>
+              )}
+
+              {shipments.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    handleDownloadProcessedProductsCsv(selectedIds.length > 0)
+                  }
+                  title="Baixa a planilha CSV dos pedidos e produtos já processados exibidos na lista"
+                  className="h-7 inline-flex items-center gap-1.5 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-2.5 text-[11px] font-semibold cursor-pointer"
+                >
+                  <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                  Baixar CSV Produtos Processados (
+                  {selectedIds.length > 0 ? selectedIds.length : shipments.length})
+                </button>
+              )}
+            </div>
           </div>
 
           {selectedIds.length > 0 && (

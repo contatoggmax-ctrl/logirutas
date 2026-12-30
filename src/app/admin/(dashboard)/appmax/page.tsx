@@ -84,6 +84,9 @@ interface ExistingPanelEntry {
   customerName: string;
   customerEmail: string;
   customerDocument: string;
+  productsSummary?: string;
+  currentStatus?: string;
+  orderCreatedAt?: string;
   appmaxSynced: boolean;
 }
 
@@ -116,13 +119,15 @@ export default function AdminAppmaxPage() {
 
   // Batch Output & CSV Format / Sort Controls
   const [batchCol1, setBatchCol1] = useState<'ORDER_ID' | 'EMAIL' | 'CPF'>('ORDER_ID');
-  const [batchDeliveryFormat, setBatchDeliveryFormat] = useState<'CODE' | 'LINK' | 'CODE_AND_LINK'>(
-    'CODE'
-  );
+  const [batchDeliveryFormat, setBatchDeliveryFormat] = useState<
+    'CODE' | 'LINK' | 'CODE_AND_LINK' | 'WITH_PRODUCTS'
+  >('CODE');
   const [batchSortBy, setBatchSortBy] = useState<
     'ORIGINAL' | 'ID_DESC' | 'ID_ASC' | 'EMAIL_ASC' | 'NAME_ASC'
   >('ORIGINAL');
-  const [batchCsvScope, setBatchCsvScope] = useState<'ALL_LINES' | 'ONLY_NEW'>('ALL_LINES');
+  const [batchCsvScope, setBatchCsvScope] = useState<'ALL_LINES' | 'ONLY_NEW' | 'ONLY_PROCESSED'>(
+    'ALL_LINES'
+  );
 
   // Batch Input & Preview
   const [rawIdsInput, setRawIdsInput] = useState<string>('');
@@ -327,6 +332,11 @@ export default function AdminAppmaxPage() {
     () => allInputOrderLines.filter((oid) => !preExistingBeforeBatchMap[oid]),
     [allInputOrderLines, preExistingBeforeBatchMap]
   );
+  // Lines from the uploaded/pasted list that have ALREADY BEEN PROCESSED in the panel
+  const alreadyProcessedOrderLines = useMemo(
+    () => allInputOrderLines.filter((oid) => Boolean(existingPanelMap[oid])),
+    [allInputOrderLines, existingPanelMap]
+  );
 
   const accountLabelMap = useMemo(
     () =>
@@ -383,9 +393,14 @@ export default function AdminAppmaxPage() {
       email: string;
       cpf: string;
       name: string;
+      product?: string;
+      status?: string;
+      orderDate?: string;
     }>,
-    filenamePrefix: string
+    filenamePrefix: string,
+    overrideFormat?: 'CODE' | 'LINK' | 'CODE_AND_LINK' | 'WITH_PRODUCTS'
   ) => {
+    const activeFormat = overrideFormat || batchDeliveryFormat;
     const valid = items
       .filter((x) => Boolean(x.code))
       .map((x) => ({
@@ -410,8 +425,61 @@ export default function AdminAppmaxPage() {
       return a.idx - b.idx;
     });
 
+    const escCsv = (val: string) => {
+      const clean = (val || '').replace(/\r?\n/g, ' ').trim();
+      return clean.includes(',') || clean.includes('"')
+        ? `"${clean.replace(/"/g, '""')}"`
+        : clean;
+    };
+
+    if (activeFormat === 'WITH_PRODUCTS') {
+      const header = [
+        'ID_Pedido',
+        'Produtos_Processados',
+        'Cliente',
+        'Email',
+        'CPF_Documento',
+        'Codigo_Rastreamento',
+        'Link_Rastreamento',
+        'Status',
+        'Data_Compra'
+      ].join(',');
+
+      const lines = [
+        header,
+        ...valid.map((item) =>
+          [
+            item.orderId,
+            item.product || 'Produto processado',
+            item.name || '',
+            item.email || '',
+            item.cpf || '',
+            item.code,
+            item.link,
+            item.status || 'Processado',
+            item.orderDate ? item.orderDate.slice(0, 10) : ''
+          ]
+            .map(escCsv)
+            .join(',')
+        )
+      ];
+
+      const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `${filenamePrefix}_produtos_${valid.length}_linhas_${new Date()
+        .toISOString()
+        .slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      return valid.length;
+    }
+
     const header =
-      batchDeliveryFormat === 'CODE_AND_LINK'
+      activeFormat === 'CODE_AND_LINK'
         ? '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento,Link de Rastreamento'
         : '"Incluir ID do pedido, E-mail ou CPF do cliente na primeira coluna",Código de Rastreamento';
 
@@ -425,9 +493,9 @@ export default function AdminAppmaxPage() {
               ? item.cpf || item.orderId
               : item.orderId;
         const col2 =
-          batchDeliveryFormat === 'LINK'
+          activeFormat === 'LINK'
             ? item.link
-            : batchDeliveryFormat === 'CODE_AND_LINK'
+            : activeFormat === 'CODE_AND_LINK'
               ? `${item.code},${item.link}`
               : item.code;
         return `${col1},${col2}`;
@@ -446,14 +514,147 @@ export default function AdminAppmaxPage() {
     return valid.length;
   };
 
+  // Direct 1-click CSV download for the processed list shown in "Guias Vinculadas à Appmax" (or selected rows)
+  const handleDownloadTableProcessedListCsv = (
+    mode: 'APPMAX' | 'PRODUCTS',
+    onlySelected = false
+  ) => {
+    const sourceList = onlySelected
+      ? shipments.filter((s) => selectedShipmentIds.includes(s.id))
+      : shipments;
+
+    if (sourceList.length === 0) {
+      toast('Nenhum pedido processado nesta lista para exportar.', 'error');
+      return;
+    }
+
+    const items = sourceList.map((s, idx) => {
+      const orderRef = (
+        s.gatewayOrderId ||
+        s.shopifyOrderNumber ||
+        s.shopifyOrderId ||
+        s.trackingCode
+      ).replace(/^#/, '');
+      const prods =
+        (s.items || [])
+          .map(
+            (i) =>
+              `${i.quantity}x ${i.productNameEsSnapshot}${
+                i.variantLabel ? ` (${i.variantLabel})` : ''
+              }`
+          )
+          .join(' | ') || 'Produto processado';
+      const rawEmail = (s.customerEmail || '').trim();
+      const statusPt = STATUS_METADATA[s.currentStatus]?.shortPt || s.currentStatus;
+
+      return {
+        idx,
+        orderId: orderRef,
+        code: s.trackingCode,
+        email: rawEmail === 'cliente@comprador.com' ? '' : rawEmail,
+        cpf: (s.customerDocument || '').toString().replace(/\D/g, ''),
+        name: s.customerName || '',
+        product: prods,
+        status: statusPt,
+        orderDate: s.orderCreatedAt || s.createdAt || ''
+      };
+    });
+
+    const count = triggerCsvFileDownload(
+      items,
+      mode === 'PRODUCTS' ? 'lista_ja_processados' : 'appmax_ja_processados',
+      mode === 'PRODUCTS'
+        ? 'WITH_PRODUCTS'
+        : batchDeliveryFormat === 'WITH_PRODUCTS'
+          ? 'CODE'
+          : batchDeliveryFormat
+    );
+
+    if (count > 0) {
+      toast(
+        mode === 'PRODUCTS'
+          ? `CSV com produtos dos ${count} pedido(s) já processados baixado!`
+          : `CSV Appmax dos ${count} pedido(s) já processados baixado!`,
+        'success'
+      );
+    }
+  };
+
+  // Direct 1-click CSV download for orders in the pasted/uploaded input list that have ALREADY been processed
+  const handleDownloadAlreadyProcessedFromInput = (includeProducts = false) => {
+    if (alreadyProcessedOrderLines.length === 0) {
+      toast('Nenhum pedido desta lista foi processado ainda no painel.', 'info');
+      return;
+    }
+
+    const shipmentByOrderId = new Map<string, Shipment>();
+    for (const s of shipments) {
+      if (s.gatewayOrderId) {
+        shipmentByOrderId.set(s.gatewayOrderId.replace(/^#/, ''), s);
+      }
+    }
+
+    const items = alreadyProcessedOrderLines.map((oid, idx) => {
+      const entry = existingPanelMap[oid];
+      const ship = shipmentByOrderId.get(oid);
+      const shipProds =
+        ship?.items
+          ?.map(
+            (i) =>
+              `${i.quantity}x ${i.productNameEsSnapshot}${
+                i.variantLabel ? ` (${i.variantLabel})` : ''
+              }`
+          )
+          .join(' | ') || '';
+      const statusCode = ship?.currentStatus || (entry?.currentStatus as Shipment['currentStatus']);
+      const statusPt = statusCode
+        ? STATUS_METADATA[statusCode]?.shortPt || statusCode
+        : 'Processado';
+
+      return {
+        idx,
+        orderId: oid,
+        code: entry?.trackingCode || ship?.trackingCode || '',
+        email: entry?.customerEmail || '',
+        cpf: entry?.customerDocument || '',
+        name: entry?.customerName || ship?.customerName || '',
+        product: entry?.productsSummary || shipProds || 'Produto processado',
+        status: statusPt,
+        orderDate: entry?.orderCreatedAt || ship?.orderCreatedAt || ship?.createdAt || ''
+      };
+    });
+
+    const count = triggerCsvFileDownload(
+      items,
+      'appmax_lista_ja_processados',
+      includeProducts ? 'WITH_PRODUCTS' : undefined
+    );
+    if (count > 0) {
+      toast(
+        includeProducts
+          ? `CSV c/ produtos dos ${count} pedido(s) já processados da lista baixado!`
+          : `CSV dos ${count} pedido(s) já processados da lista baixado!`,
+        'success'
+      );
+    }
+  };
+
   // Option 1: Instant CSV-Only Download (without adding shipments to the panel!)
-  const handleDownloadCsvOnlyWithoutPanel = async (forceOnlyNew?: boolean) => {
+  const handleDownloadCsvOnlyWithoutPanel = async (
+    forceScope?: 'ALL_LINES' | 'ONLY_NEW' | 'ONLY_PROCESSED'
+  ) => {
     if (allInputOrderLines.length === 0) {
       toast('Cole os IDs ou suba o CSV da Appmax primeiro.', 'error');
       return;
     }
 
-    const useOnlyNew = forceOnlyNew ?? batchCsvScope === 'ONLY_NEW';
+    const activeScope = forceScope || batchCsvScope;
+    if (activeScope === 'ONLY_PROCESSED') {
+      handleDownloadAlreadyProcessedFromInput(batchDeliveryFormat === 'WITH_PRODUCTS');
+      return;
+    }
+
+    const useOnlyNew = activeScope === 'ONLY_NEW';
     const targetLines = useOnlyNew ? onlyNewOrderLines : allInputOrderLines;
 
     if (targetLines.length === 0) {
@@ -489,6 +690,9 @@ export default function AdminAppmaxPage() {
           customerName: string;
           customerEmail: string;
           customerDocument: string;
+          productsSummary?: string;
+          currentStatus?: string;
+          orderCreatedAt?: string;
         }
       > = data.codeMap || {};
 
@@ -500,7 +704,10 @@ export default function AdminAppmaxPage() {
           code: (entry?.code || '').trim(),
           email: (entry?.customerEmail || '').trim(),
           cpf: (entry?.customerDocument || '').trim(),
-          name: (entry?.customerName || '').trim()
+          name: (entry?.customerName || '').trim(),
+          product: (entry?.productsSummary || '').trim(),
+          status: (entry?.currentStatus || '').trim(),
+          orderDate: (entry?.orderCreatedAt || '').trim()
         };
       });
 
@@ -644,6 +851,8 @@ export default function AdminAppmaxPage() {
               customerDocument: (r.customerDocument || r.preview?.customerDocument || '')
                 .toString()
                 .replace(/\D/g, ''),
+              productsSummary: (r.preview?.productsSummary || '').trim(),
+              orderCreatedAt: r.preview?.orderCreatedAt || '',
               appmaxSynced: Boolean(r.appmaxSynced)
             };
           }
@@ -674,12 +883,17 @@ export default function AdminAppmaxPage() {
       return;
     }
 
+    if (!forceOnlyNew && batchCsvScope === 'ONLY_PROCESSED') {
+      handleDownloadAlreadyProcessedFromInput(batchDeliveryFormat === 'WITH_PRODUCTS');
+      return;
+    }
+
     const useOnlyNew = forceOnlyNew ?? batchCsvScope === 'ONLY_NEW';
 
     // Build lookup map starting with orders already in the panel
     const mergedByOrderId = new Map<
       string,
-      { code: string; email: string; cpf: string; name: string }
+      { code: string; email: string; cpf: string; name: string; product: string; orderDate: string }
     >();
 
     for (const [oid, entry] of Object.entries(existingPanelMap)) {
@@ -688,7 +902,9 @@ export default function AdminAppmaxPage() {
           code: entry.trackingCode,
           email: entry.customerEmail || '',
           cpf: entry.customerDocument || '',
-          name: entry.customerName || ''
+          name: entry.customerName || '',
+          product: entry.productsSummary || '',
+          orderDate: entry.orderCreatedAt || ''
         });
       }
     }
@@ -703,7 +919,9 @@ export default function AdminAppmaxPage() {
           cpf: (r.customerDocument || r.preview?.customerDocument || '')
             .toString()
             .replace(/\D/g, ''),
-          name: (r.customerName || r.preview?.customerName || '').trim()
+          name: (r.customerName || r.preview?.customerName || '').trim(),
+          product: (r.preview?.productsSummary || '').trim(),
+          orderDate: r.preview?.orderCreatedAt || ''
         });
       }
     }
@@ -722,7 +940,9 @@ export default function AdminAppmaxPage() {
             cpf: (r.customerDocument || r.preview?.customerDocument || '')
               .toString()
               .replace(/\D/g, ''),
-            name: (r.customerName || r.preview?.customerName || '').trim()
+            name: (r.customerName || r.preview?.customerName || '').trim(),
+            product: (r.preview?.productsSummary || '').trim(),
+            orderDate: r.preview?.orderCreatedAt || ''
           });
         }
       }
@@ -750,7 +970,9 @@ export default function AdminAppmaxPage() {
         code: found?.code || '',
         email: found?.email || '',
         cpf: found?.cpf || '',
-        name: found?.name || ''
+        name: found?.name || '',
+        product: found?.product || '',
+        orderDate: found?.orderDate || ''
       };
     });
 
@@ -1618,7 +1840,9 @@ export default function AdminAppmaxPage() {
               <select
                 value={batchCsvScope}
                 onChange={(e) =>
-                  setBatchCsvScope(e.target.value as 'ALL_LINES' | 'ONLY_NEW')
+                  setBatchCsvScope(
+                    e.target.value as 'ALL_LINES' | 'ONLY_NEW' | 'ONLY_PROCESSED'
+                  )
                 }
                 className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs font-semibold text-slate-900"
               >
@@ -1627,6 +1851,9 @@ export default function AdminAppmaxPage() {
                 </option>
                 <option value="ONLY_NEW">
                   Apenas Pedidos NOVOS — sem já processados/enviados ({onlyNewOrderLines.length})
+                </option>
+                <option value="ONLY_PROCESSED">
+                  Apenas JÁ PROCESSADOS desta lista ({alreadyProcessedOrderLines.length})
                 </option>
               </select>
             </div>
@@ -1656,14 +1883,17 @@ export default function AdminAppmaxPage() {
                 value={batchDeliveryFormat}
                 onChange={(e) =>
                   setBatchDeliveryFormat(
-                    e.target.value as 'CODE' | 'LINK' | 'CODE_AND_LINK'
+                    e.target.value as 'CODE' | 'LINK' | 'CODE_AND_LINK' | 'WITH_PRODUCTS'
                   )
                 }
                 className="w-full h-8 rounded-md border border-slate-300 bg-white px-2.5 text-xs text-slate-800"
               >
                 <option value="CODE">Somente Código (ex: ARWRYH3490)</option>
-                <option value="LINK">Somente Link (https://.../track/...)</option>
+                <option value="LINK">Somente Link (https://www.logirutas.com/track/...)</option>
                 <option value="CODE_AND_LINK">Código + Link (2 colunas)</option>
+                <option value="WITH_PRODUCTS">
+                  Completo c/ Produto(s) + Código + Link
+                </option>
               </select>
             </div>
 
@@ -1708,7 +1938,9 @@ export default function AdminAppmaxPage() {
                   ? 'Gerando CSV...'
                   : batchCsvScope === 'ONLY_NEW'
                     ? `Apenas Baixar CSV — Só Novos (${onlyNewOrderLines.length})`
-                    : `Apenas Baixar Arquivo CSV (${allInputOrderLines.length || 0} linhas)`}
+                    : batchCsvScope === 'ONLY_PROCESSED'
+                      ? `Baixar CSV Já Processados (${alreadyProcessedOrderLines.length})`
+                      : `Apenas Baixar Arquivo CSV (${allInputOrderLines.length || 0} linhas)`}
               </button>
 
               {batchCsvScope !== 'ONLY_NEW' &&
@@ -1717,7 +1949,7 @@ export default function AdminAppmaxPage() {
                   <button
                     type="button"
                     disabled={batchBusy || csvFastBusy || onlyNewOrderLines.length === 0}
-                    onClick={() => handleDownloadCsvOnlyWithoutPanel(true)}
+                    onClick={() => handleDownloadCsvOnlyWithoutPanel('ONLY_NEW')}
                     title="Baixa o CSV somente com os pedidos novos, ignorando os já processados ou enviados para a Appmax"
                     className="h-9 inline-flex items-center gap-1.5 rounded-md border border-slate-900 bg-white hover:bg-slate-50 text-slate-900 px-3 text-xs font-semibold cursor-pointer disabled:opacity-40"
                   >
@@ -1725,6 +1957,34 @@ export default function AdminAppmaxPage() {
                     Baixar Só Novos ({onlyNewOrderLines.length})
                   </button>
                 )}
+
+              {alreadyProcessedOrderLines.length > 0 && (
+                <>
+                  {batchCsvScope !== 'ONLY_PROCESSED' && (
+                    <button
+                      type="button"
+                      disabled={batchBusy || csvFastBusy}
+                      onClick={() => handleDownloadAlreadyProcessedFromInput(false)}
+                      title="Baixa o CSV p/ Appmax apenas dos pedidos desta lista que já foram processados"
+                      className="h-9 inline-flex items-center gap-1.5 rounded-md border border-blue-700 bg-blue-50 hover:bg-blue-100 text-blue-950 px-3 text-xs font-semibold cursor-pointer disabled:opacity-40"
+                    >
+                      <FileSpreadsheet className="w-3.5 h-3.5 text-blue-700" />
+                      Baixar Já Processados ({alreadyProcessedOrderLines.length})
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={batchBusy || csvFastBusy}
+                    onClick={() => handleDownloadAlreadyProcessedFromInput(true)}
+                    title="Baixa o CSV com os produtos e rastreios dos pedidos desta lista que já foram processados"
+                    className="h-9 inline-flex items-center gap-1.5 rounded-md border border-indigo-700 bg-indigo-50 hover:bg-indigo-100 text-indigo-950 px-3 text-xs font-semibold cursor-pointer disabled:opacity-40"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-indigo-700" />
+                    CSV Produtos Já Processados ({alreadyProcessedOrderLines.length})
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -1776,7 +2036,9 @@ export default function AdminAppmaxPage() {
                   <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
                   {batchCsvScope === 'ONLY_NEW'
                     ? `Processar + Baixar Só Novos (${onlyNewOrderLines.length})`
-                    : `Processar Novos (${newIdsToProcess.length}) + Baixar CSV (${allInputOrderLines.length})`}
+                    : batchCsvScope === 'ONLY_PROCESSED'
+                      ? `Baixar Já Processados (${alreadyProcessedOrderLines.length})`
+                      : `Processar Novos (${newIdsToProcess.length}) + Baixar CSV (${allInputOrderLines.length})`}
                 </button>
               </div>
             )}
@@ -1901,9 +2163,49 @@ export default function AdminAppmaxPage() {
       <div className="bg-white border border-slate-200 rounded-lg shadow-2xs">
         <div className="p-3 border-b border-slate-200 bg-slate-50/50 space-y-2.5">
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-            <span className="text-xs font-semibold text-slate-900">
-              Guias Vinculadas à Appmax ({shipments.length})
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs font-semibold text-slate-900">
+                Guias Vinculadas à Appmax ({shipments.length})
+              </span>
+
+              {shipments.length > 0 && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadTableProcessedListCsv(
+                        'PRODUCTS',
+                        selectedShipmentIds.length > 0
+                      )
+                    }
+                    title="Baixar CSV com os produtos, clientes e códigos/links de rastreio da lista já processada"
+                    className="h-7 inline-flex items-center gap-1 rounded border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 px-2.5 text-[11px] font-semibold cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+                    Baixar CSV Produtos Processados (
+                    {selectedShipmentIds.length > 0 ? selectedShipmentIds.length : shipments.length}
+                    )
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadTableProcessedListCsv(
+                        'APPMAX',
+                        selectedShipmentIds.length > 0
+                      )
+                    }
+                    title="Baixar CSV padrão Appmax (2 colunas) da lista já processada"
+                    className="h-7 inline-flex items-center gap-1 rounded border border-slate-300 bg-white hover:bg-slate-100 text-slate-800 px-2.5 text-[11px] font-medium cursor-pointer"
+                  >
+                    <FileSpreadsheet className="w-3.5 h-3.5 text-slate-600" />
+                    CSV Appmax da Lista (
+                    {selectedShipmentIds.length > 0 ? selectedShipmentIds.length : shipments.length}
+                    )
+                  </button>
+                </>
+              )}
+            </div>
 
             <div className="flex flex-wrap items-center gap-2">
               <div className="relative">
@@ -2086,6 +2388,20 @@ export default function AdminAppmaxPage() {
                 className="h-7 px-2.5 rounded border border-slate-600 bg-slate-800 text-white font-medium hover:bg-slate-700 cursor-pointer"
               >
                 Aplicar Produto/Prazo Acima
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadTableProcessedListCsv('PRODUCTS', true)}
+                className="h-7 px-2.5 rounded border border-emerald-400 bg-emerald-900/40 text-emerald-100 font-semibold hover:bg-emerald-800/60 cursor-pointer"
+              >
+                CSV c/ Produtos ({selectedShipmentIds.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => handleDownloadTableProcessedListCsv('APPMAX', true)}
+                className="h-7 px-2.5 rounded border border-slate-600 bg-slate-800 text-white font-medium hover:bg-slate-700 cursor-pointer"
+              >
+                CSV Appmax ({selectedShipmentIds.length})
               </button>
               <button
                 type="button"
