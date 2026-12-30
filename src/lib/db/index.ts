@@ -310,6 +310,27 @@ export async function getDb(): Promise<Client> {
       }
       await seedDatabaseIfNeeded(client);
 
+      // Upgrade legacy vercel.app / bare logirutas.com / localhost portal URL to official https://www.logirutas.com
+      try {
+        await client.execute(`
+          UPDATE portal_settings
+          SET public_base_url = 'https://www.logirutas.com'
+          WHERE TRIM(COALESCE(public_base_url, '')) = ''
+             OR LOWER(TRIM(public_base_url)) IN (
+               'https://logirutas.com',
+               'https://logirutas.com/',
+               'http://logirutas.com',
+               'http://www.logirutas.com',
+               'https://logirutas.vercel.app',
+               'https://logirutas.vercel.app/',
+               'http://localhost:3000'
+             )
+             OR LOWER(public_base_url) LIKE '%.vercel.app%'
+        `);
+      } catch {
+        // Ignore if table locked transiently
+      }
+
       // Ensure user 'admin100k' (password '100k') exists on existing Turso/SQLite DBs and remove old demo login
       try {
         const targetUser = 'admin100k';

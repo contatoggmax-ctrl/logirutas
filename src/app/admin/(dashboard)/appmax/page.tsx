@@ -97,7 +97,7 @@ export default function AdminAppmaxPage() {
   const [settings, setSettings] = useState<PortalSettings | null>(null);
   const [loading, setLoading] = useState(true);
   const [loadingShipments, setLoadingShipments] = useState(true);
-  const [originUrl, setOriginUrl] = useState('https://logirutas.vercel.app');
+  const [originUrl, setOriginUrl] = useState('https://www.logirutas.com');
 
   // Store Filter & Connections Drawer
   const [selectedAccountId, setSelectedAccountId] = useState<string>('ALL');
@@ -365,9 +365,13 @@ export default function AdminAppmaxPage() {
     const cfg = settings?.publicBaseUrl?.trim() || '';
     const origin = typeof window !== 'undefined' ? window.location.origin : originUrl;
     const base =
-      cfg === 'https://logirutas.com' && origin.includes('.vercel.app')
-        ? origin
-        : cfg || origin;
+      cfg && !cfg.includes('.vercel.app') && !cfg.includes('localhost:')
+        ? cfg === 'https://logirutas.com'
+          ? 'https://www.logirutas.com'
+          : cfg
+        : origin && !origin.includes('.vercel.app') && !origin.includes('localhost:')
+          ? origin
+          : 'https://www.logirutas.com';
     return `${base.replace(/\/$/, '')}/track/${code}`;
   };
 

@@ -190,7 +190,7 @@ function AuditReportInner() {
 
   const handleCopyComplianceMessage = async () => {
     const total = report?.summary.totalOrders || 0;
-    const portal = report?.portalUrl || 'https://logirutas.vercel.app';
+    const portal = report?.portalUrl || 'https://www.logirutas.com';
     const msg = [
       'Olá, equipe de Compliance Appmax! Tudo bem?',
       '',
@@ -403,7 +403,7 @@ function AuditReportInner() {
               <p>
                 Portal Oficial:{' '}
                 <span className="font-semibold text-[#0C1726]">
-                  {report?.portalUrl || 'https://logirutas.vercel.app'}
+                  {report?.portalUrl || 'https://www.logirutas.com'}
                 </span>
               </p>
             </div>
@@ -418,7 +418,7 @@ function AuditReportInner() {
               </strong>{' '}
               Este manifesto consolida os registros de processamento físico, despacho e rastreabilidade individual de todas as vendas integradas via gateway de pagamento e lojas virtuais da operação (incluindo históricos de domínios anteriores migrados). Todos os códigos listados abaixo possuem acompanhamento ativo em tempo real no portal oficial da transportadora (
               <span className="font-mono font-medium text-[#0C1726]">
-                {report?.portalUrl || 'https://logirutas.vercel.app'}
+                {report?.portalUrl || 'https://www.logirutas.com'}
               </span>
               ).
             </div>
@@ -577,7 +577,7 @@ function AuditReportInner() {
               Documento autenticado eletronicamente pelo sistema WMS {report?.brandName || 'LogiRutas'} · Protocolo {protocolNumber}
             </span>
             <span>
-              Consulta pública individual de guias: {report?.portalUrl || 'https://logirutas.vercel.app'}
+              Consulta pública individual de guias: {report?.portalUrl || 'https://www.logirutas.com'}
             </span>
           </footer>
         </div>

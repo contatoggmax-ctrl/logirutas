@@ -1,4 +1,5 @@
 import { getDb } from '@/lib/db';
+import { buildPublicTrackingUrl } from '@/lib/utils/url';
 import {
   createUuid,
   generateUniqueTrackingCode,
@@ -299,13 +300,7 @@ export function resolvePublicTrackingLink(
   publicBaseUrl?: string | null,
   fallbackOrigin?: string
 ): string {
-  const cfg = (publicBaseUrl || '').trim();
-  const origin = (fallbackOrigin || '').trim();
-  const base =
-    cfg === 'https://logirutas.com' && origin.includes('.vercel.app')
-      ? origin
-      : cfg || origin || 'https://logirutas.vercel.app';
-  return `${base.replace(/\/$/, '')}/track/${encodeURIComponent(trackingCode)}`;
+  return buildPublicTrackingUrl(trackingCode, publicBaseUrl, fallbackOrigin);
 }
 
 async function resolveOrGenerateTrackingCodeForOrder(

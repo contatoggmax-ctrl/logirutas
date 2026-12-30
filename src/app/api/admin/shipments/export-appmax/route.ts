@@ -1,3 +1,4 @@
+import { resolveEffectivePortalUrl } from '@/lib/utils/url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import {
@@ -118,10 +119,7 @@ export async function POST(req: NextRequest) {
     const host =
       req.headers.get('x-forwarded-host')?.split(',')[0]?.trim() || req.headers.get('host') || '';
     const origin = host ? `${proto}://${host}` : new URL(req.url).origin;
-    const base =
-      settings.publicBaseUrl === 'https://logirutas.com' && origin.includes('.vercel.app')
-        ? origin
-        : (settings.publicBaseUrl || origin).replace(/\/$/, '');
+    const base = resolveEffectivePortalUrl(settings.publicBaseUrl, origin);
 
     // Action: Match uploaded Appmax template IDs & auto-generate missing guides so 100% of uploaded rows have a real code + link!
     if (body.action === 'MATCH_APPMAX_IDS') {

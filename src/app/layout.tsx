@@ -3,6 +3,7 @@ import './globals.css';
 import { ToastProvider } from '@/components/ui/ToastProvider';
 
 export const metadata: Metadata = {
+  metadataBase: new URL('https://www.logirutas.com'),
   title: 'LogiRutas — Rastreo y Transporte | Portal Oficial de Seguimiento',
   description:
     'Sistema oficial de trazabilidad postal, clasificación logística y seguimiento de envíos de última milla en Argentina, Chile, Colombia y México.'

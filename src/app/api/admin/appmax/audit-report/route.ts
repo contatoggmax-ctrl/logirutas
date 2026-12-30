@@ -1,3 +1,4 @@
+import { resolveEffectivePortalUrl } from '@/lib/utils/url';
 import { NextRequest, NextResponse } from 'next/server';
 import { getDb } from '@/lib/db';
 import {
@@ -37,11 +38,7 @@ export async function GET(req: NextRequest) {
       req.headers.get('host') ||
       '';
     const origin = host ? `${proto}://${host}` : new URL(req.url).origin;
-    const basePortalUrl =
-      settings.publicBaseUrl === 'https://logirutas.com' &&
-      origin.includes('.vercel.app')
-        ? origin
-        : (settings.publicBaseUrl || origin).replace(/\/$/, '');
+    const basePortalUrl = resolveEffectivePortalUrl(settings.publicBaseUrl, origin);
 
     const clauses: string[] = ["s.id NOT LIKE 'ship-demo-%'"];
     const args: (string | number)[] = [];

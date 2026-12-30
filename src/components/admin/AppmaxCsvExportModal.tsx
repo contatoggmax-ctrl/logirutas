@@ -101,7 +101,7 @@ export function AppmaxCsvExportModal({
 
   // Tab 2: Complete Uploaded Appmax CSV State (preserves 100% of original lines, including duplicates!)
   const [uploadedFilename, setUploadedFilename] = useState<string>('');
-  const [baseUrl, setBaseUrl] = useState<string>('https://logirutas.vercel.app');
+  const [baseUrl, setBaseUrl] = useState<string>('https://www.logirutas.com');
   const [appmaxLineIds, setAppmaxLineIds] = useState<string[]>([]);
   const [csvOnlyWithoutPanel, setCsvOnlyWithoutPanel] = useState<boolean>(true);
   const [downloadOnlyNewTemplate, setDownloadOnlyNewTemplate] = useState<boolean>(

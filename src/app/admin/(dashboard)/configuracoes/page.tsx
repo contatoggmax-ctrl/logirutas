@@ -554,13 +554,13 @@ export default function AdminConfiguracoesPage() {
 
             <div>
               <label className="block text-xs font-medium text-slate-700 mb-1">
-                URL Pública do Portal (Domínio na Vercel)
+                URL Pública do Portal (Domínio Oficial)
               </label>
               <input
                 type="text"
                 value={publicBaseUrl}
                 onChange={(e) => setPublicBaseUrl(e.target.value)}
-                placeholder="https://rastreio.seudominio.com"
+                placeholder="https://www.logirutas.com"
                 className="w-full h-9 rounded-md border border-slate-300 px-3 text-xs font-mono"
               />
             </div>

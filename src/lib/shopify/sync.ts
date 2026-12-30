@@ -911,9 +911,13 @@ export async function approveAndPushFulfillmentToShopify(
   const configuredBase = (settings.publicBaseUrl || '').trim().replace(/\/$/, '');
   const cleanOrigin = (originBaseUrl || '').trim().replace(/\/$/, '');
   const effectiveBase =
-    configuredBase === 'https://logirutas.com' && cleanOrigin.includes('.vercel.app')
-      ? cleanOrigin
-      : configuredBase || cleanOrigin || 'http://localhost:3000';
+    configuredBase && !configuredBase.includes('.vercel.app') && !configuredBase.includes('localhost:')
+      ? configuredBase === 'https://logirutas.com'
+        ? 'https://www.logirutas.com'
+        : configuredBase
+      : cleanOrigin && !cleanOrigin.includes('.vercel.app') && !cleanOrigin.includes('localhost:')
+        ? cleanOrigin
+        : 'https://www.logirutas.com';
 
   const trackingUrl = `${effectiveBase}/track/${shipment.trackingCode}`;
   const nowIso = new Date().toISOString();

@@ -3,6 +3,7 @@ import { Row } from '@libsql/client';
 import { getDb } from './index';
 import { COUNTRIES } from '@/lib/constants/countries';
 import { dateBoundaryToUtcIso } from '@/lib/utils/dates';
+import { resolveEffectivePortalUrl } from '@/lib/utils/url';
 import {
   AppmaxAccount,
   AppmaxSyncStatus,
@@ -57,7 +58,7 @@ export function mapPortalSettings(row: Row): PortalSettings {
     id: Number(row.id),
     brandName: String(row.brand_name),
     brandSubtitleEs: String(row.brand_subtitle_es),
-    publicBaseUrl: String(row.public_base_url || ''),
+    publicBaseUrl: resolveEffectivePortalUrl(String(row.public_base_url || '')),
     primaryColor: String(row.primary_color || '#0f172a'),
     logoUrl: row.logo_url ? String(row.logo_url) : '/logo-logirutas.png',
     supportWhatsapp: row.support_whatsapp ? String(row.support_whatsapp) : null,

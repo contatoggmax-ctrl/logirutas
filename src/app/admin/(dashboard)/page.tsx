@@ -131,9 +131,13 @@ export default function AdminDashboardPage() {
     const cfg = settings?.publicBaseUrl?.trim() || '';
     const origin = typeof window !== 'undefined' ? window.location.origin : '';
     const base =
-      cfg === 'https://logirutas.com' && origin.includes('.vercel.app')
-        ? origin
-        : cfg || origin;
+      cfg && !cfg.includes('.vercel.app') && !cfg.includes('localhost:')
+        ? cfg === 'https://logirutas.com'
+          ? 'https://www.logirutas.com'
+          : cfg
+        : origin && !origin.includes('.vercel.app') && !origin.includes('localhost:')
+          ? origin
+          : 'https://www.logirutas.com';
     return `${base.replace(/\/$/, '')}/track/${code}`;
   };
 

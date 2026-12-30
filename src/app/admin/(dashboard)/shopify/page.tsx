@@ -31,7 +31,7 @@ export default function AdminShopifyHubPage() {
   const [stores, setStores] = useState<ShopifyStore[]>([]);
   const [shippingModels, setShippingModels] = useState<ShippingModel[]>([]);
   const [envCredentialsConfigured, setEnvCredentialsConfigured] = useState(false);
-  const [originUrl, setOriginUrl] = useState('');
+  const [originUrl, setOriginUrl] = useState('https://www.logirutas.com');
   const [showGuide, setShowGuide] = useState(false);
   const [showForm, setShowForm] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -85,7 +85,7 @@ export default function AdminShopifyHubPage() {
 
   const callbackUrl = originUrl
     ? `${originUrl}/api/shopify/callback`
-    : 'https://seu-dominio.com/api/shopify/callback';
+    : 'https://www.logirutas.com/api/shopify/callback';
 
   const openNewStore = () => {
     setEditingId(null);
@@ -367,12 +367,12 @@ export default function AdminShopifyHubPage() {
               </span>
               <div className="flex items-center justify-between gap-2">
                 <code className="text-xs font-mono text-emerald-300 truncate">
-                  {originUrl || 'https://seu-dominio.com'}
+                  {originUrl || 'https://www.logirutas.com'}
                 </code>
                 <button
                   type="button"
                   onClick={async () => {
-                    await navigator.clipboard.writeText(originUrl || 'https://seu-dominio.com');
+                    await navigator.clipboard.writeText(originUrl || 'https://www.logirutas.com');
                     toast('URL do App copiada!', 'success');
                   }}
                   className="text-xs font-semibold text-blue-300 hover:underline shrink-0 cursor-pointer"

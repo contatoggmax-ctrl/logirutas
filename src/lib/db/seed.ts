@@ -35,7 +35,7 @@ export async function seedDatabaseIfNeeded(client: Client): Promise<void> {
     args: [
       'LogiRutas',
       'Operador logístico y distribución de última milla en Latinoamérica',
-      process.env.NEXT_PUBLIC_APP_URL || 'https://logirutas.com',
+      process.env.NEXT_PUBLIC_APP_URL || 'https://www.logirutas.com',
       '#0f172a',
       null,
       '+56900000000',

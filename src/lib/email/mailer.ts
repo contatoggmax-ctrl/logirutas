@@ -19,13 +19,10 @@ function createWorkspaceTransporter(cfg: EmailWorkspaceConfig) {
   });
 }
 
+import { buildPublicTrackingUrl } from '@/lib/utils/url';
+
 function resolvePublicTrackUrl(baseUrl: string, trackingCode: string, fallbackOrigin?: string): string {
-  const base =
-    baseUrl?.trim() ||
-    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
-    fallbackOrigin ||
-    'http://localhost:3000';
-  return `${base.replace(/\/$/, '')}/track/${encodeURIComponent(trackingCode)}`;
+  return buildPublicTrackingUrl(trackingCode, baseUrl, fallbackOrigin);
 }
 
 function shouldSendForStatus(cfg: EmailWorkspaceConfig, status: ShipmentStatus, isInitialCreate = false): boolean {
