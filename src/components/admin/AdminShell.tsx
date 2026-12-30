@@ -16,7 +16,8 @@ import {
   X,
   RotateCcw,
   RefreshCw,
-  CreditCard
+  CreditCard,
+  FileCheck2
 } from 'lucide-react';
 import { COUNTRIES } from '@/lib/constants/countries';
 import { useToast } from '@/components/ui/ToastProvider';
@@ -38,6 +39,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { href: '/admin', label: 'Pedidos & Rastreios', icon: LayoutDashboard, exact: true },
       { href: '/admin/appmax', label: 'Appmax & Saques', icon: CreditCard },
+      { href: '/admin/relatorio-auditoria', label: 'Relatório Auditoria', icon: FileCheck2 },
       { href: '/admin/reembolsos', label: 'Reembolsos', icon: RotateCcw }
     ]
   },

@@ -19,7 +19,8 @@ import {
   AlertCircle,
   FileSpreadsheet,
   Settings2,
-  Calendar
+  Calendar,
+  FileCheck2
 } from 'lucide-react';
 import {
   AppmaxAccount,
@@ -1138,6 +1139,18 @@ export default function AdminAppmaxPage() {
               ))}
             </select>
           )}
+
+          <Link
+            href={`/admin/relatorio-auditoria?accountId=${encodeURIComponent(
+              selectedAccountId
+            )}${dateFrom ? `&dateFrom=${encodeURIComponent(dateFrom)}` : ''}${
+              dateTo ? `&dateTo=${encodeURIComponent(dateTo)}` : ''
+            }`}
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-slate-900 bg-white hover:bg-slate-900 text-slate-900 hover:text-white px-3 text-xs font-semibold transition-colors"
+          >
+            <FileCheck2 className="w-3.5 h-3.5" />
+            Relatório Auditoria (PDF/CSV)
+          </Link>
 
           <button
             type="button"
