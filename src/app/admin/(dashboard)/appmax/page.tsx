@@ -20,7 +20,8 @@ import {
   FileSpreadsheet,
   Settings2,
   Calendar,
-  FileCheck2
+  FileCheck2,
+  Sparkles
 } from 'lucide-react';
 import {
   AppmaxAccount,
@@ -35,6 +36,7 @@ import { extractOrderDateHintsFromText, formatDateTimePt } from '@/lib/utils/dat
 import { StatusBadge } from '@/components/ui/StatusBadge';
 import { useToast } from '@/components/ui/ToastProvider';
 import { AppmaxCsvExportModal } from '@/components/admin/AppmaxCsvExportModal';
+import { AppmaxRestoreProductsModal } from '@/components/admin/AppmaxRestoreProductsModal';
 import { BulkOrderEditorPanel } from '@/components/admin/BulkOrderEditorPanel';
 
 interface BatchOrderRow {
@@ -161,6 +163,7 @@ export default function AdminAppmaxPage() {
   const [bulkTableBusy, setBulkTableBusy] = useState(false);
   const [showExportModal, setShowExportModal] = useState(false);
   const [exportModalOnlyNew, setExportModalOnlyNew] = useState(false);
+  const [showRestoreProductsModal, setShowRestoreProductsModal] = useState(false);
   const [bulkOpenSignal, setBulkOpenSignal] = useState(0);
 
   // Credential Form State
@@ -1365,6 +1368,15 @@ export default function AdminAppmaxPage() {
               ))}
             </select>
           )}
+
+          <button
+            type="button"
+            onClick={() => setShowRestoreProductsModal(true)}
+            className="h-8 inline-flex items-center gap-1.5 rounded-md border border-indigo-300 bg-indigo-50 hover:bg-indigo-100 text-indigo-950 px-3 text-xs font-semibold cursor-pointer"
+          >
+            <Sparkles className="w-3.5 h-3.5 text-indigo-700" />
+            Restaurar Produtos Reais
+          </button>
 
           <Link
             href={`/admin/relatorio-auditoria?accountId=${encodeURIComponent(
@@ -2666,6 +2678,17 @@ export default function AdminAppmaxPage() {
           initialDateFrom={dateFrom}
           initialDateTo={dateTo}
           initialOnlyNew={exportModalOnlyNew}
+        />
+      )}
+
+      {showRestoreProductsModal && (
+        <AppmaxRestoreProductsModal
+          open={showRestoreProductsModal}
+          onClose={() => setShowRestoreProductsModal(false)}
+          onRestored={() => {
+            loadAccountsAndCatalog();
+            loadAppmaxShipments();
+          }}
         />
       )}
     </div>
